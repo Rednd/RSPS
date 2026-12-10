@@ -1,0 +1,179 @@
+"""Companion chat/names: Studio plugin builder + installer, and the host's local API.
+
+Studio's local servers never deliver TextChatService messages and always name
+players Player1, Player2, ... The companion fixes both:
+
+* rsps/companion/server.luau  - server Script: relays chat, applies names, /nick
+* rsps/companion/client.luau  - LocalScript: hooks the chat bar, displays relayed chat
+* rsps/companion/plugin.luau  - Studio plugin: on RSPS-hosted servers only, injects the
+  two scripts at runtime and fetches each player's RSPS display name from the host
+
+The host serves a tiny HTTP API on 127.0.0.1:<companion_port> that the plugin uses
+to recognise an RSPS-hosted server, claim player names and mirror chat to the log.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import glob
+import json
+import os
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from xml.sax.saxutils import escape
+
+HERE = Path(__file__).resolve().parent
+PLUGIN_FILE = "RSPSCompanion.rbxmx"
+LEGACY_PLUGIN_FILES = ("RSPCompanion.rbxmx",)  # from before the rename to RSPS
+COMPANION_PORT = 53643
+
+
+def _src(name: str) -> str:
+    return (HERE / name).read_text("utf-8")
+
+
+def _script_item(cls: str, name: str, source: str, ref: str, children: str = "") -> str:
+    if "]]>" in source:
+        raise ValueError("Luau source must not contain ']]>'")
+    return (f'<Item class="{cls}" referent="{ref}"><Properties><string name="Name">{name}</string>'
+            f'<ProtectedString name="Source"><![CDATA[{source}]]></ProtectedString></Properties>'
+            f'{children}</Item>')
+
+
+def _string_value(name: str, value: str, ref: str) -> str:
+    return (f'<Item class="StringValue" referent="{ref}"><Properties><string name="Name">{name}</string>'
+            f'<string name="Value">{escape(value)}</string></Properties></Item>')
+
+
+def build_plugin(port: int = COMPANION_PORT) -> str:
+    plugin_src = _src("plugin.luau").replace("{{PORT}}", str(int(port)))
+    children = (_string_value("ServerSource", _src("server.luau"), "RBX1")
+                + _string_value("ClientSource", _src("client.luau"), "RBX2"))
+    return ('<roblox version="4">' + _script_item("Script", "RSPSCompanionPlugin", plugin_src, "RBX0", children)
+            + "</roblox>\n")
+
+
+def build_model() -> str:
+    """Model to add to a place by hand: put it in ServerScriptService."""
+    client = _script_item("LocalScript", "RSPSCompanionClient", _src("client.luau"), "RBX1")
+    return ('<roblox version="4">' + _script_item("Script", "RSPSCompanionServer", _src("server.luau"), "RBX0", client)
+            + "</roblox>\n")
+
+
+def plugin_dirs() -> list[Path]:
+    """Studio's local plugin folders on this machine (existing Roblox installs only)."""
+    if sys.platform == "win32":
+        roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"]
+    elif sys.platform == "darwin":
+        roots = [Path.home() / "Documents" / "Roblox"]
+    else:
+        roots = []
+        for base in (Path.home() / ".var" / "app" / "org.vinegarhq.Vinegar" / "data" / "vinegar" / "prefixes",
+                     Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "vinegar"
+                     / "prefixes"):
+            roots += [Path(p) for p in glob.glob(str(base / "*" / "drive_c" / "users" / "*" / "AppData"
+                                                     / "Local" / "Roblox"))]
+    return [r / "Plugins" for r in roots if r.is_dir()]
+
+
+def install(port: int = COMPANION_PORT) -> list[tuple[Path, bool]]:
+    """Write the plugin into every plugin folder. Returns (path, changed) pairs."""
+    data = build_plugin(port)
+    done = []
+    for d in plugin_dirs():
+        d.mkdir(parents=True, exist_ok=True)
+        for legacy in LEGACY_PLUGIN_FILES:
+            (d / legacy).unlink(missing_ok=True)
+        f = d / PLUGIN_FILE
+        changed = not f.exists() or f.read_text("utf-8", errors="replace") != data
+        if changed:
+            f.write_text(data, "utf-8")
+        done.append((f, changed))
+    return done
+
+
+def uninstall() -> list[Path]:
+    removed = []
+    for d in plugin_dirs():
+        for name in (PLUGIN_FILE,) + LEGACY_PLUGIN_FILES:
+            f = d / name
+            if f.exists():
+                f.unlink()
+                removed.append(f)
+    return removed
+
+
+# --------------------------------------------------------------------------- host API
+
+class CompanionAPI:
+    """Minimal HTTP/1.0 server on 127.0.0.1 for the Studio plugin."""
+
+    def __init__(self, tunnel, studio_port: int, companion: bool, log, port: int = COMPANION_PORT,
+                 debug: bool = False):
+        self.debug = debug
+        self.tunnel = tunnel
+        self.studio_port = studio_port
+        self.companion = companion
+        self.log = log
+        self.port = port
+        self.server = None
+        self.plugin_seen = False
+
+    async def start(self):
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
+
+    def close(self):
+        if self.server:
+            self.server.close()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            lines = head.decode("latin-1").split("\r\n")
+            method, target = lines[0].split(" ")[:2]
+            length = 0
+            for line in lines[1:]:
+                if line.lower().startswith("content-length:"):
+                    length = min(int(line.split(":", 1)[1]), 8192)
+            body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
+            code, obj = self._route(method, target, body)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, IndexError):
+            code, obj = 400, {"error": "bad request"}
+        data = json.dumps(obj).encode()
+        writer.write(f"HTTP/1.0 {code} OK\r\nContent-Type: application/json\r\n"
+                     f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+        try:
+            await writer.drain()
+        finally:
+            writer.close()
+
+    def _route(self, method, target, body):
+        url = urlparse(target)
+        if url.path == "/rsps/hello":
+            return 200, {"rsps": 1, "studio_port": self.studio_port, "companion": self.companion,
+                         "debug": self.debug}
+        if url.path == "/rsps/claim":
+            player = parse_qs(url.query).get("player", ["?"])[0][:32]
+            name, token = self.tunnel.claim() or (None, None)
+            self.log(f"{player} is {name}" if name else f"{player} joined without an RSPS name (use /nick)")
+            return 200, {"name": name, "token": token}
+        if url.path == "/rsps/departed":
+            return 200, {"tokens": self.tunnel.take_departed()}
+        if url.path == "/rsps/log" and method == "POST":
+            try:
+                ev = json.loads(body or b"{}")
+            except ValueError:
+                ev = {}
+            if ev.get("event") == "plugin_ready":
+                self.plugin_seen = True
+                self.log("RSPS plugin active in the Studio server"
+                         + (" (companion chat/names injected)" if ev.get("companion") else ""))
+            elif "output" in ev and isinstance(ev.get("text"), str):
+                kind = str(ev.get("kind", ""))
+                tag = {"MessageWarning": " warning", "MessageError": " ERROR"}.get(kind, "")
+                self.log(f"[{str(ev['output'])[:32]}{tag}] {ev['text'][:500]}")
+            elif isinstance(ev.get("text"), str):
+                self.log(f"chat <{str(ev.get('name'))[:32]}> {ev['text'][:200]}")
+            return 200, {"ok": True}
+        return 404, {"error": "not found"}

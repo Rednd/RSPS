@@ -1,0 +1,390 @@
+"""Tkinter launcher: browse servers, host a place, edit settings."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import queue
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from . import __version__
+from . import config as C
+from . import lan
+from . import studio
+from .services import (HostOptions, JoinTarget, MasterAPI, MasterError, run_host, run_join)
+
+
+class AsyncRunner:
+    """Runs an asyncio loop in a background thread."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+
+    def submit(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def event(self) -> asyncio.Event:
+        return self.submit(self._mk_event()).result()
+
+    @staticmethod
+    async def _mk_event():
+        return asyncio.Event()
+
+    def set(self, ev: asyncio.Event):
+        self.loop.call_soon_threadsafe(ev.set)
+
+
+class App:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.cfg = C.load()
+        self.runner = AsyncRunner()
+        self.logq: queue.Queue[str] = queue.Queue()
+        self.host_job = self.host_stop = None
+        self.join_job = self.join_stop = None
+        self.servers: dict[str, dict] = {}
+
+        root.title(f"RSPS - Roblox Studio private servers  v{__version__}")
+        root.geometry("900x640")
+        root.minsize(760, 520)
+
+        pane = ttk.PanedWindow(root, orient="vertical")
+        pane.pack(fill="both", expand=True, padx=6, pady=6)
+        nb = ttk.Notebook(pane)
+        pane.add(nb, weight=3)
+        self._build_browse(nb)
+        self._build_host(nb)
+        self._build_settings(nb)
+
+        logframe = ttk.LabelFrame(pane, text="Log")
+        pane.add(logframe, weight=1)
+        self.logtext = tk.Text(logframe, height=8, state="disabled", wrap="word")
+        sb = ttk.Scrollbar(logframe, command=self.logtext.yview)
+        self.logtext.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.logtext.pack(fill="both", expand=True)
+
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(100, self._drain_log)
+        self.log(f"config: {C.config_path()}")
+        try:
+            self.log("Studio: " + studio.detect(self.cfg).describe())
+        except studio.StudioNotFound as e:
+            self.log(f"Studio not found: {e}")
+        root.after(300, self.refresh)
+
+    # ------------------------------------------------------------------ helpers
+    def log(self, msg: str):
+        self.logq.put(time.strftime("[%H:%M:%S] ") + msg)
+
+    def _drain_log(self):
+        while True:
+            try:
+                line = self.logq.get_nowait()
+            except queue.Empty:
+                break
+            self.logtext.configure(state="normal")
+            self.logtext.insert("end", line + "\n")
+            self.logtext.see("end")
+            self.logtext.configure(state="disabled")
+        self._update_buttons()
+        self.root.after(150, self._drain_log)
+
+    def _update_buttons(self):
+        hosting = self.host_job is not None and not self.host_job.done()
+        joined = self.join_job is not None and not self.join_job.done()
+        self.host_btn.configure(text="Stop hosting" if hosting else "Start hosting")
+        self.join_btn.configure(text="Leave" if joined else "Join")
+
+    def _job_done(self, fut, what):
+        exc = fut.exception()
+        if exc:
+            self.log(f"{what} failed: {exc}")
+
+    # ------------------------------------------------------------------ browse tab
+    def _build_browse(self, nb):
+        f = ttk.Frame(nb, padding=8)
+        nb.add(f, text="Browse")
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Button(top, text="Refresh", command=self.refresh).pack(side="left")
+        self.status = ttk.Label(top, text="")
+        self.status.pack(side="left", padx=10)
+
+        cols = ("name", "place", "players", "pass", "modes", "address")
+        self.tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse")
+        for c, w in zip(cols, (220, 140, 70, 50, 160, 160)):
+            self.tree.heading(c, text=c.title())
+            self.tree.column(c, width=w, anchor="w")
+        self.tree.pack(fill="both", expand=True, pady=6)
+        self.tree.bind("<Double-1>", lambda e: self.toggle_join())
+
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        ttk.Label(bottom, text="Mode").pack(side="left")
+        self.join_mode = ttk.Combobox(bottom, values=["auto", "direct", "tunnel", "p2p", "relay"],
+                                      width=8, state="readonly")
+        self.join_mode.set("auto")
+        self.join_mode.pack(side="left", padx=4)
+        ttk.Label(bottom, text="Password").pack(side="left", padx=(10, 0))
+        self.join_pw = ttk.Entry(bottom, show="*", width=14)
+        self.join_pw.pack(side="left", padx=4)
+        self.join_btn = ttk.Button(bottom, text="Join", command=self.toggle_join)
+        self.join_btn.pack(side="right")
+
+        manual = ttk.Frame(f)
+        manual.pack(fill="x", pady=(6, 0))
+        ttk.Label(manual, text="Direct connect (IP[:tunnel port] or server id):").pack(side="left")
+        self.manual = ttk.Entry(manual, width=28)
+        self.manual.pack(side="left", padx=4)
+        ttk.Button(manual, text="Connect", command=self.join_manual).pack(side="left")
+
+    def refresh(self):
+        self.status.configure(text="searching...")
+        threading.Thread(target=self._refresh_worker, daemon=True).start()
+
+    def _refresh_worker(self):
+        found, errors = {}, []
+        try:
+            for s in MasterAPI(self.cfg["master_url"]).list():
+                found["m:" + s["id"]] = {**s, "source": "master"}
+        except MasterError as e:
+            errors.append(str(e))
+        try:
+            for s in lan.scan(2.5, self.cfg["lan_port"]):
+                found[f"l:{s['address']}:{s.get('tunnel_port')}"] = {
+                    **s, "source": "lan", "players": "?", "modes": ["lan"]}
+        except OSError as e:
+            errors.append(f"LAN: {e}")
+        self.root.after(0, self._show_servers, found, errors)
+
+    def _show_servers(self, found, errors):
+        self.servers = found
+        self.tree.delete(*self.tree.get_children())
+        for key, s in found.items():
+            self.tree.insert("", "end", iid=key, values=(
+                s.get("name", "?"), s.get("place", ""), f"{s.get('players', '?')}/{s.get('max_players', '?')}",
+                "yes" if s.get("password") else "", ", ".join(s.get("modes", [])), s.get("address", "")))
+        msg = f"{len(found)} server(s)"
+        if errors:
+            msg += "  |  " + "; ".join(errors)
+        self.status.configure(text=msg)
+
+    def toggle_join(self):
+        if self.join_job and not self.join_job.done():
+            self.runner.set(self.join_stop)
+            return
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Join", "Select a server first.")
+            return
+        s = self.servers[sel[0]]
+        mode = self.join_mode.get()
+        if s["source"] == "lan":
+            target = JoinTarget(s["address"], s.get("studio_port", self.cfg["studio_port"]),
+                                s.get("tunnel_port", self.cfg["tunnel_port"]), name=s.get("name", ""),
+                                password_required=bool(s.get("password")))
+            if mode == "auto":
+                mode = "tunnel"  # carries your name/password; 'direct' bypasses RSPS entirely
+        else:
+            target = JoinTarget(s["address"], s["studio_port"], s["tunnel_port"], s["id"], s["modes"],
+                                s["name"], s["password"])
+        self._start_join(target, mode)
+
+    def join_manual(self):
+        text = self.manual.get().strip()
+        if not text:
+            return
+        from .services import resolve_target
+
+        def work():
+            try:
+                t = resolve_target(text, self.cfg)
+            except MasterError as e:
+                self.log(str(e))
+                return
+            self.root.after(0, self._start_join, t, self.join_mode.get())
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_join(self, target: JoinTarget, mode: str):
+        if self.join_job and not self.join_job.done():
+            return
+        pw = self.join_pw.get()
+        if target.password_required and not pw:
+            messagebox.showwarning("Join", "This server needs a password.")
+            return
+        self.log(f"joining {target.name or target.address} (mode {mode})")
+        self.join_stop = self.runner.event()
+        self.join_job = self.runner.submit(run_join(target, self.cfg, mode, pw, self.log,
+                                                    stop_event=self.join_stop))
+        self.join_job.add_done_callback(lambda f: self._job_done(f, "join"))
+
+    # ------------------------------------------------------------------ host tab
+    def _build_host(self, nb):
+        f = ttk.Frame(nb, padding=10)
+        nb.add(f, text="Host")
+        self.h = {}
+
+        def row(r, label, widget):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
+            widget.grid(row=r, column=1, sticky="we", pady=3)
+            return widget
+
+        f.columnconfigure(1, weight=1)
+        place = ttk.Frame(f)
+        self.h["place"] = ttk.Entry(place)
+        self.h["place"].pack(side="left", fill="x", expand=True)
+        ttk.Button(place, text="Browse...", command=self._pick_place).pack(side="left", padx=4)
+        row(0, "Place file (.rbxl)", place)
+        self.h["name"] = row(1, "Server name", ttk.Entry(f))
+        self.h["name"].insert(0, f"{self.cfg['player_name']}'s server")
+        self.h["description"] = row(2, "Description", ttk.Entry(f))
+        self.h["password"] = row(3, "Password (optional)", ttk.Entry(f, show="*"))
+        self.h["max"] = row(4, "Max players", ttk.Spinbox(f, from_=1, to=50, width=6))
+        self.h["max"].set(8)
+        self.h["motd"] = row(5, "Message to players", ttk.Entry(f))
+
+        opts = ttk.LabelFrame(f, text="Reachability", padding=6)
+        opts.grid(row=6, column=0, columnspan=2, sticky="we", pady=8)
+        self.hv = {k: tk.BooleanVar(value=v) for k, v in
+                   (("master", True), ("lan", True), ("p2p", True), ("relay", True), ("forwarded", False),
+                    ("no_studio", False), ("companion", True))}
+        for i, (k, text) in enumerate((
+                ("master", "Advertise on master server"),
+                ("lan", "Broadcast on LAN"),
+                ("p2p", "Allow P2P (NAT hole punching)"),
+                ("relay", "Allow relay through master (fallback)"),
+                ("forwarded", "I port-forwarded UDP tunnel/Studio ports (direct connect)"),
+                ("no_studio", "Don't launch Studio (a Studio server is already running)"),
+                ("companion", "Chat + player names (installs the RSPS Studio plugin)"))):
+            ttk.Checkbutton(opts, text=text, variable=self.hv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=4)
+
+        self.host_btn = ttk.Button(f, text="Start hosting", command=self.toggle_host)
+        self.host_btn.grid(row=7, column=1, sticky="e")
+        ttk.Label(f, foreground="gray", wraplength=700, justify="left", text=(
+            "Ports: Studio server UDP {s}, tunnel UDP {t}. For port forwarding, forward the tunnel port "
+            "(and the Studio port for raw 'direct' joins) as UDP to this computer.").format(
+            s=self.cfg["studio_port"], t=self.cfg["tunnel_port"])).grid(row=8, column=0, columnspan=2, sticky="w",
+                                                                        pady=8)
+
+    def _pick_place(self):
+        p = filedialog.askopenfilename(filetypes=[("Roblox place", "*.rbxl *.rbxlx"), ("All files", "*")])
+        if p:
+            self.h["place"].delete(0, "end")
+            self.h["place"].insert(0, p)
+
+    def toggle_host(self):
+        if self.host_job and not self.host_job.done():
+            self.runner.set(self.host_stop)
+            return
+        place = self.h["place"].get().strip()
+        if not place and not self.hv["no_studio"].get():
+            messagebox.showwarning("Host", "Choose a place file, or tick \"Don't launch Studio\".")
+            return
+        try:
+            maxp = int(self.h["max"].get())
+        except ValueError:
+            maxp = 8
+        opts = HostOptions(
+            place=None if self.hv["no_studio"].get() else place,
+            name=self.h["name"].get().strip() or "My server", description=self.h["description"].get().strip(),
+            password=self.h["password"].get(), max_players=maxp, motd=self.h["motd"].get().strip(),
+            studio_port=self.cfg["studio_port"], tunnel_port=self.cfg["tunnel_port"],
+            use_master=self.hv["master"].get(), master_url=self.cfg["master_url"], use_lan=self.hv["lan"].get(),
+            allow_p2p=self.hv["p2p"].get(), allow_relay=self.hv["relay"].get(),
+            port_forwarded=self.hv["forwarded"].get(), companion=self.hv["companion"].get())
+        self.host_stop = self.runner.event()
+        self.host_job = self.runner.submit(run_host(opts, self.cfg, self.log, self.host_stop))
+        self.host_job.add_done_callback(lambda f: self._job_done(f, "host"))
+
+    # ------------------------------------------------------------------ settings tab
+    def _build_settings(self, nb):
+        f = ttk.Frame(nb, padding=10)
+        nb.add(f, text="Settings")
+        f.columnconfigure(1, weight=1)
+        self.s = {}
+        fields = [
+            ("master_url", "Master server URL"),
+            ("player_name", "Your display name"),
+            ("studio_command", "Studio command (JSON list, blank = auto)"),
+            ("server_args", "Server args template (JSON)"),
+            ("client_args", "Client args template (JSON)"),
+            ("studio_port", "Studio port"),
+            ("tunnel_port", "Tunnel port"),
+            ("client_local_port", "Client local port"),
+            ("lan_port", "LAN discovery port"),
+            ("companion_port", "Companion API port (TCP, local)"),
+        ]
+        for r, (key, label) in enumerate(fields):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
+            e = ttk.Entry(f)
+            e.grid(row=r, column=1, sticky="we", pady=3)
+            val = self.cfg.get(key)
+            e.insert(0, "" if val is None else (json.dumps(val) if isinstance(val, list) else str(val)))
+            self.s[key] = e
+        btns = ttk.Frame(f)
+        btns.grid(row=len(fields), column=1, sticky="e", pady=8)
+        ttk.Button(btns, text="Show running Studio args", command=self._capture).pack(side="left", padx=4)
+        ttk.Button(btns, text="Reset arg templates", command=self._reset_args).pack(side="left", padx=4)
+        ttk.Button(btns, text="Save", command=self._save_settings).pack(side="left")
+        ttk.Label(f, foreground="gray", wraplength=700, justify="left", text=(
+            "Studio's local server flags are undocumented and change between versions. If hosting or joining "
+            "stops working after a Studio update: open any place in Studio, Test > Clients and Servers > Start, "
+            "then press 'Show running Studio args' and copy the flags into the templates. "
+            "Placeholders: {port}, {place}, {server}.")).grid(row=len(fields) + 1, column=0, columnspan=2,
+                                                                sticky="w")
+
+    def _save_settings(self):
+        new = dict(self.cfg)
+        try:
+            for key, e in self.s.items():
+                new[key] = C.parse_value(key, e.get().strip())
+        except ValueError as ex:
+            messagebox.showerror("Settings", f"{key}: {ex}")
+            return
+        if not new["server_args"]:
+            new["server_args"] = C.DEFAULTS["server_args"]
+        if not new["client_args"]:
+            new["client_args"] = C.DEFAULTS["client_args"]
+        self.cfg = new
+        self.log(f"saved {C.save(new)}")
+
+    def _reset_args(self):
+        for key in ("server_args", "client_args"):
+            self.s[key].delete(0, "end")
+            self.s[key].insert(0, json.dumps(C.DEFAULTS[key]))
+
+    def _capture(self):
+        lines = studio.running_studio_cmdlines()
+        if not lines:
+            self.log("no running Studio processes found (start a Clients and Servers test in Studio first)")
+        for l in lines:
+            self.log("running: " + l)
+
+    # ------------------------------------------------------------------ shutdown
+    def on_close(self):
+        pending = []
+        for job, ev in ((self.host_job, self.host_stop), (self.join_job, self.join_stop)):
+            if job and not job.done():
+                self.runner.set(ev)
+                pending.append(job)
+        for job in pending:
+            try:
+                job.result(timeout=8)
+            except Exception:
+                pass
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("clam")
+    except tk.TclError:
+        pass
+    App(root)
+    root.mainloop()

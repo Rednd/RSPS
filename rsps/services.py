@@ -1,0 +1,392 @@
+"""High-level host / join flows used by both the CLI and the GUI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import __version__
+from . import companion
+from . import config as C
+from . import lan
+from . import protocol as P
+from . import studio
+from .tunnel import ClientTunnel, HostTunnel, TunnelError
+
+
+# --------------------------------------------------------------------------- master API
+
+class MasterError(Exception):
+    pass
+
+
+def _http(method: str, url: str, body: dict | None = None, timeout=8.0):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": f"rsps/{__version__}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {"error": str(e)}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise MasterError(f"cannot reach master {url}: {e}")
+
+
+class MasterAPI:
+    def __init__(self, url: str):
+        self.url = url.rstrip("/")
+        if "://" not in self.url:
+            self.url = "http://" + self.url
+        self.host = urlparse(self.url).hostname
+
+    def list(self) -> list[dict]:
+        code, data = _http("GET", f"{self.url}/api/servers")
+        if code != 200:
+            raise MasterError(data.get("error", f"HTTP {code}"))
+        return data.get("servers", [])
+
+    def get(self, sid: str) -> dict:
+        code, data = _http("GET", f"{self.url}/api/servers/{sid}")
+        if code != 200:
+            raise MasterError(f"server {sid!r} not found on master")
+        return data
+
+    def health(self) -> dict:
+        code, data = _http("GET", f"{self.url}/api/health")
+        if code != 200:
+            raise MasterError(f"HTTP {code}")
+        return data
+
+    def register(self, info: dict) -> dict:
+        code, data = _http("POST", f"{self.url}/api/servers", info)
+        if code != 200:
+            raise MasterError(data.get("error", f"HTTP {code}"))
+        return data
+
+    def heartbeat(self, sid, secret, players) -> bool:
+        code, _ = _http("POST", f"{self.url}/api/servers/{sid}/heartbeat", {"secret": secret, "players": players})
+        return code == 200
+
+    def unregister(self, sid, secret):
+        try:
+            _http("POST", f"{self.url}/api/servers/{sid}/unregister", {"secret": secret}, timeout=4)
+        except MasterError:
+            pass
+
+
+# --------------------------------------------------------------------------- hosting
+
+@dataclass
+class HostOptions:
+    place: str | None                 # .rbxl/.rbxlx; None = don't launch Studio (already running)
+    name: str = "My server"
+    description: str = ""
+    password: str = ""
+    max_players: int = 8
+    studio_port: int = P.STUDIO_PORT
+    tunnel_port: int = P.TUNNEL_PORT
+    use_master: bool = True
+    master_url: str = ""
+    use_lan: bool = True
+    allow_p2p: bool = True
+    allow_relay: bool = True
+    port_forwarded: bool = False      # host forwarded tunnel (and studio) port; advertise direct modes
+    advertise_ip: str = ""            # override public address shown to clients
+    motd: str = ""
+    companion: bool = True            # RSPS Studio plugin: chat relay + player names
+    studio_output: bool = False       # mirror Studio server/client Output into the host log
+
+
+async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.Event | None = None):
+    stop_event = stop_event or asyncio.Event()
+    proc = None
+    tunnel = HostTunnel(opts.studio_port, opts.tunnel_port, opts.password, max_sessions=max(opts.max_players, 1),
+                        log=log, motd=opts.motd)
+    tasks: list[asyncio.Task] = []
+    reg = None
+    api = MasterAPI(opts.master_url or cfg["master_url"]) if opts.use_master else None
+    place_name = Path(opts.place).stem if opts.place else "external"
+
+    api_server = None
+    try:
+        cport = cfg.get("companion_port", companion.COMPANION_PORT)
+        if opts.companion:
+            for path, changed in companion.install(cport):
+                if changed:
+                    log(f"installed RSPS Studio plugin: {path}")
+            if not companion.plugin_dirs():
+                log("companion: no Studio plugin folder found; chat/names need the companion added to the place")
+        api_server = companion.CompanionAPI(tunnel, opts.studio_port, opts.companion, log, cport,
+                                            debug=opts.studio_output)
+        try:
+            await api_server.start()
+        except OSError as e:
+            log(f"companion API unavailable on 127.0.0.1:{cport} ({e}); names won't be applied")
+            api_server = None
+        if opts.place:
+            install = studio.detect(cfg)
+            cmd = studio.build_server_cmd(install, cfg, opts.place, opts.studio_port)
+            log("starting Studio server: " + " ".join(cmd))
+            logf = C.config_dir() / "studio-server.log"
+            logf.parent.mkdir(parents=True, exist_ok=True)
+            started = time.time()
+            proc = await _start_studio_server(cmd, logf, opts.studio_port, log, stop_event)
+            if proc is None:
+                return
+        else:
+            log(f"not launching Studio; expecting a Studio server on 127.0.0.1:{opts.studio_port}")
+
+        await tunnel.start()
+
+        modes = []
+        if opts.port_forwarded:
+            modes += ["tunnel", "direct"]
+        if opts.allow_p2p:
+            modes.append("p2p")
+        if opts.allow_relay:
+            modes.append("relay")
+
+        if opts.use_lan:
+            info_ref = {"name": opts.name, "place": place_name, "password": bool(opts.password),
+                        "studio_port": opts.studio_port, "tunnel_port": opts.tunnel_port,
+                        "max_players": opts.max_players, "host_name": cfg["player_name"]}
+            tasks.append(asyncio.create_task(lan.broadcast_loop(info_ref, cfg["lan_port"], log)))
+            log(f"broadcasting on LAN (UDP {cfg['lan_port']})")
+
+        async def register():
+            info = {"name": opts.name, "description": opts.description, "place": place_name,
+                    "host_name": cfg["player_name"], "max_players": opts.max_players,
+                    "password": bool(opts.password), "modes": modes, "studio_port": opts.studio_port,
+                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__}
+            r = await asyncio.to_thread(api.register, info)
+            master_ep = await asyncio.to_thread(_resolve, api.host, int(r["udp_port"]))
+            tunnel.set_master(master_ep, r["id"], r["secret"])
+            log(f"advertised on master as id {r['id']} (public IP {r['your_ip']}); "
+                f"players can run: rsps join {r['id']}")
+            return r
+
+        async def master_loop():
+            nonlocal reg
+            while True:
+                try:
+                    if reg is None:
+                        reg = await register()
+                    elif not await asyncio.to_thread(api.heartbeat, reg["id"], reg["secret"], tunnel.player_count):
+                        log("master forgot this server; re-registering")
+                        reg = None
+                        continue
+                except MasterError as e:
+                    log(f"master: {e} (retrying)")
+                    reg = None
+                await asyncio.sleep(P.HEARTBEAT_INTERVAL)
+
+        if api:
+            tasks.append(asyncio.create_task(master_loop()))
+
+        log("hosting. Press Ctrl+C (or Stop) to shut down.")
+
+        async def plugin_watchdog():
+            await asyncio.sleep(30)
+            if api_server and not api_server.plugin_seen:
+                log("warning: the RSPS Studio plugin didn't check in, so chat and names won't work this session. "
+                    "Restart hosting; if it keeps happening, run `rsps companion install` and check the plugin "
+                    "is enabled in Studio's Plugins > Manage Plugins.")
+        if opts.place and (opts.companion or opts.studio_output):
+            tasks.append(asyncio.create_task(plugin_watchdog()))
+        while not stop_event.is_set():
+            if proc and not proc.alive():
+                log("Studio server closed; shutting down")
+                for line in studio.studio_log_summary(started):
+                    log("studio log: " + line)
+                break
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        for t in tasks:
+            t.cancel()
+        if api_server:
+            api_server.close()
+        tunnel.close()
+        if api and reg:
+            await asyncio.to_thread(api.unregister, reg["id"], reg["secret"])
+        studio.stop(proc)
+        log("host stopped")
+
+
+def udp_port_in_use(port: int) -> bool:
+    """True if something (Studio's server) already holds this UDP port."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.bind(("0.0.0.0", port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
+async def _start_studio_server(cmd, logf, port, log, stop_event, timeout=180.0):
+    """Launch Studio and wait until its server port is open. Retries once if the
+    launcher exits without Studio ever appearing (Vinegar occasionally does this
+    while a previous Wine session is still shutting down)."""
+    if udp_port_in_use(port):
+        raise OSError(f"UDP port {port} is already in use (another Studio server running?). "
+                      f"Close it or pick another --studio-port.")
+    proc = studio.StudioProcess(cmd, logf, "StartServer", port)
+    retried = False
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if stop_event.is_set():
+            proc.stop()
+            return None
+        if udp_port_in_use(port):
+            log(f"Studio server is up on UDP {port} ({time.time() - t0:.0f}s)")
+            return proc
+        if proc.popen.poll() is not None and not proc.seen and time.time() - proc.started > 25:
+            proc.alive()  # refreshes `seen`
+            if not proc.seen:
+                if retried:
+                    raise RuntimeError("Studio did not start (launcher exited twice without opening Studio); "
+                                       "check the Vinegar/Studio logs")
+                log("Studio did not start; launching it again")
+                retried = True
+                proc = studio.StudioProcess(cmd, logf, "StartServer", port)
+                continue
+        if proc.seen and not proc.alive():
+            raise RuntimeError("Studio server closed before it was ready (see studio log lines above)")
+        await asyncio.sleep(1)
+    proc.stop()
+    raise RuntimeError(f"Studio server did not open UDP {port} within {timeout:.0f}s")
+
+
+def _resolve(host, port):
+    from .tunnel import resolve_udp
+    return resolve_udp(host, port)
+
+
+# --------------------------------------------------------------------------- joining
+
+@dataclass
+class JoinTarget:
+    address: str                       # host IP / hostname
+    studio_port: int = P.STUDIO_PORT
+    tunnel_port: int = P.TUNNEL_PORT
+    server_id: str | None = None       # set when found via master
+    modes: list = field(default_factory=lambda: ["tunnel", "direct"])
+    name: str = ""
+    password_required: bool = False
+
+
+def resolve_target(target: str, cfg: dict, master_url: str | None = None) -> JoinTarget:
+    """Accept a master server id, or host[:tunnel_port] for direct / LAN joins."""
+    if target.startswith("lan:"):
+        target = target[4:]
+    elif not ("." in target or ":" in target or target == "localhost"):
+        info = MasterAPI(master_url or cfg["master_url"]).get(target)
+        return JoinTarget(info["address"], info["studio_port"], info["tunnel_port"], info["id"],
+                          info["modes"], info["name"], info["password"])
+    host, port = target, ""
+    if target.count(":") == 1:
+        host, port = target.split(":")
+    return JoinTarget(host, cfg["studio_port"], int(port) if port else cfg["tunnel_port"])
+
+
+def plan_modes(target: JoinTarget, requested: str) -> list[str]:
+    if requested != "auto":
+        return [requested]
+    order = []
+    if target.server_id is None:
+        return ["tunnel"]
+    if "tunnel" in target.modes:
+        order.append("tunnel")
+    order += [m for m in ("p2p", "relay") if m in target.modes]
+    # host allows neither P2P nor relay: its tunnel may still be reachable (same machine / LAN)
+    return order or ["tunnel"]
+
+
+async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=print,
+                   launch_studio=True, master_url: str | None = None,
+                   stop_event: asyncio.Event | None = None, local_port: int | None = None,
+                   player_name: str | None = None):
+    stop_event = stop_event or asyncio.Event()
+    modes = plan_modes(target, mode)
+    proc = None
+    tunnel = None
+    try:
+        if modes == ["direct"]:
+            server, port = target.address, target.studio_port
+            log(f"direct mode: Studio connects straight to {server}:{port} (host must forward UDP {port}); "
+                "your RSPS name and the server password are not used in this mode")
+        else:
+            tunnel = ClientTunnel(local_port or cfg["client_local_port"], password,
+                                  player_name or cfg["player_name"], log)
+            await tunnel.open()
+            last = None
+            for m in modes:
+                try:
+                    if m == "tunnel":
+                        await tunnel.connect_direct(target.address, target.tunnel_port)
+                    elif m in ("p2p", "relay"):
+                        if not target.server_id:
+                            raise TunnelError("p2p/relay need a server id from the master")
+                        api = MasterAPI(master_url or cfg["master_url"])
+                        udp_port = (await asyncio.to_thread(api.health)).get("udp_port", P.MASTER_UDP_PORT)
+                        await tunnel.connect_via_master(api.host, udp_port, target.server_id, modes=[m])
+                    else:
+                        raise TunnelError(f"unknown mode {m}")
+                    break
+                except TunnelError as e:
+                    last = e
+                    if "refused" in str(e):
+                        raise
+                    log(f"{m}: {e}")
+            if not tunnel.connected:
+                raise last or TunnelError("could not connect")
+            server, port = "127.0.0.1", tunnel.local_port
+
+        if launch_studio:
+            install = studio.detect(cfg)
+            cmd = studio.build_client_cmd(install, cfg, server, port)
+            log("starting Studio client: " + " ".join(cmd))
+            logf = C.config_dir() / "studio-client.log"
+            logf.parent.mkdir(parents=True, exist_ok=True)
+            started = time.time()
+            proc = studio.StudioProcess(cmd, logf, "StartClient", port)
+        else:
+            log(f"not launching Studio; point a Studio client at {server}:{port}")
+
+        next_stats = time.time() + 30
+        while not stop_event.is_set():
+            if proc and not proc.alive():
+                log("Studio client closed")
+                for line in studio.studio_log_summary(started):
+                    log("studio log: " + line)
+                break
+            if tunnel and tunnel.closed.is_set():
+                log(f"tunnel closed: {tunnel.close_reason}")
+                break
+            if tunnel and time.time() > next_stats:
+                next_stats = time.time() + 30
+                log(f"traffic: sent {tunnel.tx // 1024} KiB, received {tunnel.rx // 1024} KiB")
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        if tunnel:
+            tunnel.close("client left")
+        studio.stop(proc)

@@ -1,0 +1,463 @@
+"""UDP tunnels that carry Roblox Studio (RakNet) traffic between launchers.
+
+Host side:   [remote launcher] <-frames-> HostTunnel <-raw UDP-> Studio server (127.0.0.1:53640)
+Client side: Studio client -> 127.0.0.1:53650 <-raw UDP-> ClientTunnel <-frames-> host / relay
+
+Each remote client gets its own upstream socket on the host, so the Studio
+server sees every player as a distinct UDP peer on localhost.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import time
+
+from . import __version__
+from . import protocol as P
+
+
+def resolve_udp(host: str, port: int):
+    info = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)
+    return info[0][4][:2]
+
+
+class _Proto(asyncio.DatagramProtocol):
+    def __init__(self, on_data):
+        self.on_data = on_data
+
+    def datagram_received(self, data, addr):
+        self.on_data(data, addr)
+
+    def error_received(self, exc):  # ICMP unreachable etc. - UDP is lossy anyway
+        pass
+
+
+# --------------------------------------------------------------------------- host
+
+class HostSession:
+    def __init__(self, session: bytes, mode: str):
+        self.session = session
+        self.mode = mode
+        self.reply_addr = None
+        self.authed = False
+        self.opening = False
+        self.upstream = None
+        self.name = ""
+        self.created = self.last = time.time()
+        self.punch_targets: list = []
+        self.punch_until = 0.0
+        self.rx = self.tx = 0
+        self.first_data = 0.0      # when Studio traffic first flowed (join order)
+        self.name_claimed = False
+
+
+class HostTunnel(asyncio.DatagramProtocol):
+    def __init__(self, studio_port=P.STUDIO_PORT, tunnel_port=P.TUNNEL_PORT, password="",
+                 max_sessions=32, studio_host="127.0.0.1", log=print, motd=""):
+        self.studio_port = studio_port
+        self.tunnel_port = tunnel_port
+        self.studio_host = studio_host
+        self.password = password or ""
+        self.max_sessions = max_sessions
+        self.log = log
+        self.motd = motd
+        self.sessions: dict[bytes, HostSession] = {}
+        # tokens of claimed players whose tunnel session ended; the Studio plugin
+        # collects them and kicks those players, because a client that is killed
+        # (the Leave button) never tells the Studio server it left
+        self.departed: list[str] = []
+        self.transport = None
+        self.master_ep = None
+        self.server_id = None
+        self.secret = None
+        self.public_ep = None
+        self._tasks: list[asyncio.Task] = []
+
+    # lifecycle
+    async def start(self, bind="0.0.0.0"):
+        loop = asyncio.get_running_loop()
+        self.transport, _ = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, self.tunnel_port))
+        self._tasks = [asyncio.create_task(self._hello_loop()), asyncio.create_task(self._maint_loop())]
+        self.log(f"tunnel listening on UDP {bind}:{self.tunnel_port} -> Studio {self.studio_host}:{self.studio_port}")
+
+    def close(self):
+        for t in self._tasks:
+            t.cancel()
+        for s in list(self.sessions.values()):
+            self._close_session(s, "host shutting down")
+        if self.transport:
+            self.transport.close()
+
+    def set_master(self, master_ep, server_id, secret):
+        self.master_ep, self.server_id, self.secret = master_ep, server_id, secret
+        self._send_host_hello()
+
+    def claim(self):
+        """(name, token) of the earliest-joined player not yet matched to a Studio
+        player, or None.
+
+        Studio doesn't expose players' addresses, so players are matched by the
+        order their Studio traffic started flowing (which is the order they join).
+        The token identifies the tunnel session; it appears in `departed` when the
+        session ends.
+        """
+        waiting = sorted((s for s in self.sessions.values()
+                          if s.authed and s.first_data and not s.name_claimed),
+                         key=lambda s: s.first_data)
+        if not waiting:
+            return None
+        waiting[0].name_claimed = True
+        return waiting[0].name or None, waiting[0].session.hex()
+
+    def claim_name(self):
+        c = self.claim()
+        return c[0] if c else None
+
+    def take_departed(self) -> list[str]:
+        gone, self.departed = self.departed, []
+        return gone
+
+    @property
+    def player_count(self):
+        return sum(1 for s in self.sessions.values() if s.authed)
+
+    # master
+    def _send_host_hello(self):
+        if self.master_ep and self.transport:
+            local = [[ip, self.tunnel_port] for ip in P.local_ips()]
+            self.transport.sendto(P.master_msg({"t": "host_hello", "id": self.server_id,
+                                                "secret": self.secret, "local": local}), self.master_ep)
+
+    async def _hello_loop(self):
+        while True:
+            self._send_host_hello()
+            await asyncio.sleep(P.HOST_HELLO_INTERVAL)
+
+    def _on_master(self, msg):
+        t = msg.get("t")
+        if t == "host_ack":
+            ep = P.to_ep(msg.get("ep"))
+            if ep and ep != self.public_ep:
+                self.public_ep = ep
+                self.log(f"master sees this host at {ep[0]}:{ep[1]} (P2P/relay ready)")
+        elif t == "incoming":
+            try:
+                sid = bytes.fromhex(str(msg.get("session")))
+            except ValueError:
+                return
+            if len(sid) != P.SESSION_LEN:
+                return
+            s = self.sessions.get(sid)
+            if s is None:
+                if len(self.sessions) >= self.max_sessions:
+                    return
+                s = self.sessions[sid] = HostSession(sid, msg.get("mode", "p2p"))
+            s.mode = msg.get("mode", s.mode)
+            if s.mode == "p2p" and not s.authed:
+                targets = [P.to_ep(msg.get("peer"))] + [P.to_ep(e) for e in msg.get("local", [])[:8]]
+                s.punch_targets = [t for t in targets if t]
+                s.punch_until = time.time() + 15
+            s.last = time.time()
+        elif t == "error":
+            self.log(f"master: {msg.get('msg')}")
+
+    # maintenance: hole punching + idle cleanup
+    async def _maint_loop(self):
+        while True:
+            await asyncio.sleep(0.25)
+            now = time.time()
+            for s in list(self.sessions.values()):
+                if not s.authed and s.punch_until > now:
+                    for ep in s.punch_targets:
+                        self.transport.sendto(P.frame(P.T_PUNCH, s.session), ep)
+                timeout = P.SESSION_IDLE_TIMEOUT if s.authed else 30
+                if now - s.last > timeout:
+                    self._close_session(s, "timed out")
+
+    def _close_session(self, s: HostSession, reason: str):
+        self.sessions.pop(s.session, None)
+        if s.name_claimed:
+            self.departed.append(s.session.hex())
+            del self.departed[:-100]
+        if s.upstream:
+            s.upstream.close()
+        if s.authed:
+            if s.reply_addr:
+                self.transport.sendto(P.jframe(P.T_REJECT, s.session, {"reason": reason}), s.reply_addr)
+            self.log(f"player {s.name or '?'} left ({reason}); {self.player_count} connected")
+
+    # traffic
+    def datagram_received(self, data, addr):
+        if data[:1] == P.T_MASTER:
+            if addr == self.master_ep:
+                msg = P.parse_master(data)
+                if msg:
+                    self._on_master(msg)
+            return
+        f = P.parse_frame(data)
+        if not f:
+            return
+        ftype, sid, payload = f
+        s = self.sessions.get(sid)
+        if ftype == P.T_HELLO:
+            return self._on_hello(sid, s, payload, addr)
+        if s is None:
+            return
+        if ftype == P.T_PUNCH:
+            if not s.authed:
+                self.transport.sendto(P.frame(P.T_PUNCH, sid), addr)
+            return
+        if not s.authed or s.upstream is None:
+            return
+        s.last = time.time()
+        if ftype == P.T_DATA:
+            s.reply_addr = addr
+            if not s.first_data:
+                s.first_data = s.last
+            s.rx += len(payload)
+            s.upstream.sendto(payload)
+        elif ftype == P.T_KEEPALIVE:
+            s.reply_addr = addr
+            self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
+        elif ftype == P.T_REJECT:
+            s.reply_addr = None  # don't echo a reject back
+            self._close_session(s, "client disconnected")
+
+    def _on_hello(self, sid, s, payload, addr):
+        hello = P.jpayload(payload)
+        if not P.check_auth(self.password, sid, hello.get("auth")):
+            self.transport.sendto(P.jframe(P.T_REJECT, sid, {"reason": "wrong password"}), addr)
+            return
+        if s is None:
+            if len(self.sessions) >= self.max_sessions:
+                self.transport.sendto(P.jframe(P.T_REJECT, sid, {"reason": "server full"}), addr)
+                return
+            s = self.sessions[sid] = HostSession(sid, "tunnel")
+        s.reply_addr = addr
+        s.last = time.time()
+        s.name = str(hello.get("name") or "")[:32]
+        if s.upstream is not None:
+            self._send_accept(s)
+        elif not s.opening:
+            s.opening = True
+            asyncio.create_task(self._open_upstream(s))
+
+    async def _open_upstream(self, s: HostSession):
+        loop = asyncio.get_running_loop()
+
+        def back(data, _addr, s=s):
+            if s.reply_addr and self.transport:
+                s.tx += len(data)
+                self.transport.sendto(P.frame(P.T_DATA, s.session, data), s.reply_addr)
+        try:
+            s.upstream, _ = await loop.create_datagram_endpoint(
+                lambda: _Proto(back), remote_addr=(self.studio_host, self.studio_port))
+        except OSError as e:
+            self.log(f"could not open upstream to Studio: {e}")
+            s.opening = False
+            return
+        s.authed = True
+        via = "relay" if s.reply_addr == self.master_ep else f"{s.reply_addr[0]}:{s.reply_addr[1]}"
+        self.log(f"player {s.name or '?'} joined via {s.mode} ({via}); {self.player_count} connected")
+        self._send_accept(s)
+
+    def _send_accept(self, s):
+        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, {"motd": self.motd,
+                                                               "version": __version__}), s.reply_addr)
+
+
+# --------------------------------------------------------------------------- client
+
+class TunnelError(Exception):
+    pass
+
+
+class ClientTunnel:
+    def __init__(self, local_port=P.CLIENT_LOCAL_PORT, password="", name="", log=print):
+        self.local_port = local_port
+        self.password = password or ""
+        self.name = name
+        self.log = log
+        self.session = os.urandom(P.SESSION_LEN)
+        self.remote = None          # transport toward host / master
+        self.local = None           # transport facing the Studio client
+        self.remote_addr = None     # where data frames go once connected
+        self.studio_addr = None
+        self.master_ep = None
+        self.connected = False
+        self.mode = None
+        self.closed = asyncio.Event()
+        self.close_reason = ""
+        self.last_rx = time.time()
+        self._accept_fut = None
+        self._peer_fut = None
+        self._tasks: list[asyncio.Task] = []
+        self.rx = self.tx = 0
+
+    async def open(self):
+        loop = asyncio.get_running_loop()
+        self.remote, _ = await loop.create_datagram_endpoint(lambda: _Proto(self._on_remote),
+                                                             local_addr=("0.0.0.0", 0))
+        try:
+            self.local, _ = await loop.create_datagram_endpoint(lambda: _Proto(self._on_local),
+                                                                local_addr=("127.0.0.1", self.local_port))
+        except OSError as e:
+            self.remote.close()
+            raise TunnelError(f"local port {self.local_port} is busy ({e}); pick another with --local-port")
+
+    def close(self, reason="closed"):
+        if self.closed.is_set():
+            return
+        if self.connected and self.remote_addr:
+            self.remote.sendto(P.jframe(P.T_REJECT, self.session, {"reason": reason}), self.remote_addr)
+        self.connected = False
+        self.close_reason = reason
+        for t in self._tasks:
+            t.cancel()
+        for tr in (self.remote, self.local):
+            if tr:
+                tr.close()
+        self.closed.set()
+
+    # ---- connection strategies
+    async def connect_direct(self, host: str, port: int, timeout=8.0):
+        """Tunnel straight to the host's (port-forwarded / LAN) tunnel port."""
+        ep = resolve_udp(host, port)
+        self.log(f"connecting to tunnel {ep[0]}:{ep[1]} ...")
+        addr = await self._handshake([ep], punch=False, timeout=timeout)
+        if not addr:
+            raise TunnelError(f"no answer from {host}:{port} (is the tunnel port forwarded / firewall open?)")
+        self._established(addr, "tunnel")
+
+    async def connect_via_master(self, master_host: str, master_udp_port: int, server_id: str,
+                                 modes=("p2p", "relay"), punch_timeout=10.0):
+        self.master_ep = resolve_udp(master_host, master_udp_port)
+        last_err = None
+        for mode in modes:
+            try:
+                if mode == "p2p":
+                    await self._try_p2p(server_id, punch_timeout)
+                elif mode == "relay":
+                    await self._try_relay(server_id)
+                else:
+                    continue
+                return
+            except TunnelError as e:
+                last_err = e
+                self.log(f"{mode} failed: {e}")
+        raise last_err or TunnelError("no connection mode available")
+
+    async def _ask_master(self, server_id, mode, timeout=6.0):
+        loop = asyncio.get_running_loop()
+        self._peer_fut = loop.create_future()
+        local = [[ip, self.remote.get_extra_info("sockname")[1]] for ip in P.local_ips()]
+        req = P.master_msg({"t": "connect", "id": server_id, "session": self.session.hex(),
+                            "mode": mode, "local": local})
+        end = loop.time() + timeout
+        while not self._peer_fut.done() and loop.time() < end:
+            self.remote.sendto(req, self.master_ep)
+            await asyncio.wait({self._peer_fut}, timeout=1.0)
+        if not self._peer_fut.done():
+            raise TunnelError("master did not answer (check master address / UDP port)")
+        return self._peer_fut.result()  # may raise TunnelError
+
+    async def _try_p2p(self, server_id, timeout):
+        self.log("asking master to introduce us to the host (P2P)...")
+        msg = await self._ask_master(server_id, "p2p")
+        targets = [P.to_ep(msg.get("peer"))] + [P.to_ep(e) for e in msg.get("local", [])[:8]]
+        targets = list(dict.fromkeys(t for t in targets if t))
+        self.log("hole punching toward " + ", ".join(f"{h}:{p}" for h, p in targets))
+        addr = await self._handshake(targets, punch=True, timeout=timeout)
+        if not addr:
+            raise TunnelError("hole punching timed out (strict/symmetric NAT?)")
+        self._established(addr, "p2p")
+
+    async def _try_relay(self, server_id):
+        self.log("requesting relay through master...")
+        await self._ask_master(server_id, "relay")
+        addr = await self._handshake([self.master_ep], punch=False, timeout=8.0)
+        if not addr:
+            raise TunnelError("relay handshake timed out")
+        self._established(addr, "relay")
+
+    async def _handshake(self, targets, punch, timeout):
+        loop = asyncio.get_running_loop()
+        self._accept_fut = loop.create_future()
+        auth = P.auth_token(self.password, self.session) if self.password else ""
+        hello = P.jframe(P.T_HELLO, self.session, {"auth": auth, "name": self.name, "version": __version__})
+        end = loop.time() + timeout
+        while not self._accept_fut.done() and loop.time() < end:
+            for ep in targets:
+                if punch:
+                    self.remote.sendto(P.frame(P.T_PUNCH, self.session), ep)
+                self.remote.sendto(hello, ep)
+            await asyncio.wait({self._accept_fut}, timeout=0.25)
+        if not self._accept_fut.done():
+            self._accept_fut.cancel()
+            return None
+        return self._accept_fut.result()  # raises TunnelError if rejected
+
+    def _established(self, addr, mode):
+        self.remote_addr, self.mode, self.connected = addr, mode, True
+        self.last_rx = time.time()
+        self.log(f"connected via {mode} ({addr[0]}:{addr[1]}); Studio should connect to 127.0.0.1:{self.local_port}")
+        self._tasks.append(asyncio.create_task(self._keepalive_loop()))
+
+    async def _keepalive_loop(self):
+        while self.connected:
+            await asyncio.sleep(P.KEEPALIVE_INTERVAL)
+            self.remote.sendto(P.frame(P.T_KEEPALIVE, self.session), self.remote_addr)
+            if time.time() - self.last_rx > 30:
+                self.log("lost connection to host (no traffic for 30s)")
+                self.close("timeout")
+
+    # ---- datagrams
+    def _on_remote(self, data, addr):
+        if data[:1] == P.T_MASTER:
+            if addr != self.master_ep:
+                return
+            msg = P.parse_master(data)
+            if not msg or not self._peer_fut or self._peer_fut.done():
+                return
+            if msg.get("t") == "peer" and msg.get("session") == self.session.hex():
+                self._peer_fut.set_result(msg)
+            elif msg.get("t") == "error":
+                self._peer_fut.set_exception(TunnelError(f"master: {msg.get('msg')}"))
+            return
+        f = P.parse_frame(data)
+        if not f or f[1] != self.session:
+            return
+        ftype, _, payload = f
+        if ftype == P.T_ACCEPT:
+            if self._accept_fut and not self._accept_fut.done():
+                motd = P.jpayload(payload).get("motd")
+                if motd:
+                    self.log(f"host says: {motd}")
+                self._accept_fut.set_result(addr)
+            return
+        if ftype == P.T_REJECT:
+            reason = P.jpayload(payload).get("reason", "rejected")
+            if self._accept_fut and not self._accept_fut.done():
+                self._accept_fut.set_exception(TunnelError(f"host refused: {reason}"))
+            elif self.connected and addr == self.remote_addr:
+                self.log(f"host closed the connection: {reason}")
+                self.close(reason)
+            return
+        if ftype == P.T_PUNCH:
+            if not self.connected:
+                self.remote.sendto(P.frame(P.T_PUNCH, self.session), addr)
+            return
+        if not self.connected or addr != self.remote_addr:
+            return
+        self.last_rx = time.time()
+        if ftype == P.T_DATA and self.studio_addr:
+            self.rx += len(payload)
+            self.local.sendto(payload, self.studio_addr)
+
+    def _on_local(self, data, addr):
+        self.studio_addr = addr
+        if self.connected:
+            self.tx += len(data)
+            self.remote.sendto(P.frame(P.T_DATA, self.session, data), self.remote_addr)

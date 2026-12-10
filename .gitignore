@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# portable Python downloaded by the run-* launchers
+/python/
+/.python-download/

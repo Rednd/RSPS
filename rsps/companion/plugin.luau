@@ -1,0 +1,157 @@
+-- RSPS Studio plugin: on servers hosted by the RSPS launcher, injects the companion
+-- chat/name scripts and applies the players' RSPS display names.
+--
+-- In any other Studio session (editing, your own play tests) the RSPS host doesn't
+-- answer on 127.0.0.1:{{PORT}}, and the plugin does nothing.
+
+local RunService = game:GetService("RunService")
+if not (RunService:IsRunning() and RunService:IsServer()) then
+	return
+end
+
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local ServerScriptService = game:GetService("ServerScriptService")
+local StarterPlayer = game:GetService("StarterPlayer")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local BASE = "http://127.0.0.1:{{PORT}}/rsps"
+
+local function request(method: string, path: string, body: any?)
+	local ok, res = pcall(function()
+		return HttpService:RequestAsync({
+			Url = BASE .. path,
+			Method = method,
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = body and HttpService:JSONEncode(body) or nil,
+		})
+	end)
+	if not ok or not res.Success then
+		return nil
+	end
+	local ok2, data = pcall(function()
+		return HttpService:JSONDecode(res.Body)
+	end)
+	return ok2 and data or nil
+end
+
+-- The first request in a fresh server occasionally fails, so retry briefly.
+local hello = nil
+for _ = 1, 5 do
+	hello = request("GET", "/hello")
+	if hello ~= nil then
+		break
+	end
+	task.wait(1)
+end
+if type(hello) ~= "table" or hello.rsps ~= 1 then
+	return -- not an RSPS-hosted server
+end
+
+-- If Studio exposes our server port, make sure this is the server RSPS launched.
+local network = game:FindFirstChildOfClass("NetworkServer")
+local okPort, port = pcall(function()
+	return (network :: any).Port
+end)
+if okPort and type(port) == "number" and port > 0 and hello.studio_port and port ~= hello.studio_port then
+	return
+end
+
+local function inject(className: string, name: string, source: string, parent: Instance)
+	if parent:FindFirstChild(name) then
+		return
+	end
+	local s = Instance.new(className) :: any
+	s.Name = name
+	s.Source = source
+	s.Parent = parent
+end
+
+if hello.companion then
+	inject("Script", "RSPSCompanionServer", script.ServerSource.Value, ServerScriptService)
+	inject("LocalScript", "RSPSCompanionClient", script.ClientSource.Value,
+		StarterPlayer:WaitForChild("StarterPlayerScripts"))
+	-- mirror chat into the RSPS host's log
+	task.spawn(function()
+		local folder = ReplicatedStorage:WaitForChild("RSPSCompanion", 30)
+		local say = folder and folder:WaitForChild("Say", 30) :: RemoteEvent?
+		if say then
+			say.OnServerEvent:Connect(function(p, text)
+				if type(text) == "string" then
+					request("POST", "/log", { player = p.Name, name = p:GetAttribute("RSPSName") or p.DisplayName,
+						text = text:sub(1, 200) })
+				end
+			end)
+		end
+	end)
+end
+
+-- Optional: mirror the Output of the server and every client into the RSPS host log.
+if hello.debug then
+	local LogService = game:GetService("LogService")
+	local function forward(source: string, text: string, kind: string)
+		request("POST", "/log", { output = source, kind = kind, text = text:sub(1, 500) })
+	end
+	LogService.MessageOut:Connect(function(text, kind)
+		task.spawn(forward, "server", text, kind.Name)
+	end)
+	local relay = Instance.new("RemoteEvent")
+	relay.Name = "RSPSOutput"
+	relay.Parent = ReplicatedStorage
+	relay.OnServerEvent:Connect(function(p, text, kind)
+		if type(text) == "string" then
+			forward(p.Name, text, tostring(kind))
+		end
+	end)
+	inject("LocalScript", "RSPSOutputRelay", [==[
+local LogService = game:GetService("LogService")
+local relay = game:GetService("ReplicatedStorage"):WaitForChild("RSPSOutput")
+for _, m in LogService:GetLogHistory() do
+	relay:FireServer(m.message, m.messageType.Name)
+end
+LogService.MessageOut:Connect(function(text, kind)
+	relay:FireServer(text, kind.Name)
+end)
+]==], StarterPlayer:WaitForChild("StarterPlayerScripts"))
+end
+
+local function claimName(p: Player)
+	local data = request("GET", "/claim?player=" .. HttpService:UrlEncode(p.Name))
+	if type(data) ~= "table" then
+		return
+	end
+	if type(data.token) == "string" then
+		p:SetAttribute("RSPSToken", data.token)
+	end
+	if type(data.name) == "string" and data.name ~= "" then
+		p:SetAttribute("RSPSName", data.name)
+	end
+end
+
+-- A client that leaves with the launcher's Leave button is killed, so it never
+-- tells this server it left, and its character would linger until the connection
+-- times out. The host reports ended tunnel sessions; remove those players now.
+task.spawn(function()
+	while true do
+		task.wait(1)
+		local data = request("GET", "/departed")
+		if type(data) == "table" and type(data.tokens) == "table" and #data.tokens > 0 then
+			local gone = {}
+			for _, t in data.tokens do
+				gone[t] = true
+			end
+			for _, p in Players:GetPlayers() do
+				local t = p:GetAttribute("RSPSToken")
+				if t and gone[t] then
+					p:Kick("Left the server")
+				end
+			end
+		end
+	end
+end)
+
+Players.PlayerAdded:Connect(claimName)
+for _, p in Players:GetPlayers() do
+	task.spawn(claimName, p)
+end
+request("POST", "/log", { event = "plugin_ready", companion = hello.companion == true })

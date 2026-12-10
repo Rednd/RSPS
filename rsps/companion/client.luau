@@ -1,0 +1,268 @@
+--!strict
+-- RSPS companion (client side): sends chat through the server relay and shows
+-- relayed messages in the normal chat window and as bubbles.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
+local TextChatService = game:GetService("TextChatService")
+local UserInputService = game:GetService("UserInputService")
+
+local localPlayer = Players.LocalPlayer
+
+local folder = ReplicatedStorage:WaitForChild("RSPSCompanion")
+local say = folder:WaitForChild("Say") :: RemoteEvent
+local show = folder:WaitForChild("Show") :: RemoteEvent
+
+local COLORS = { "#F5CD30", "#57A6FF", "#4CD964", "#FF7A59", "#C08CFF", "#FF6FB5", "#3FD9D3", "#FFA94D" }
+
+local function escape(s: string): string
+	return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"):gsub("'", "&apos;"))
+end
+
+local function colorFor(name: string): string
+	local h = 0
+	for i = 1, #name do
+		h = (h * 31 + name:byte(i)) % 2147483647
+	end
+	return COLORS[h % #COLORS + 1]
+end
+
+local function nameOf(p: Player): string
+	local n = p:GetAttribute("RSPSName")
+	if type(n) == "string" and n ~= "" then
+		return n
+	end
+	return p.DisplayName
+end
+
+local function prefix(name: string): string
+	return ('<font color="%s"><b>%s</b></font>'):format(colorFor(name), escape(name))
+end
+
+local general: TextChannel? = nil
+task.spawn(function()
+	general = TextChatService:WaitForChild("TextChannels"):WaitForChild("RBXGeneral") :: TextChannel
+end)
+
+-- Outgoing: every message typed in the chat bar also goes through the relay.
+local recent: { [string]: number } = {}
+local function send(text: string)
+	-- the command hook and SendingMessage can both fire for /nick; send once
+	local now = os.clock()
+	if recent[text] and now - recent[text] < 0.5 then
+		return
+	end
+	recent[text] = now
+	say:FireServer(text)
+end
+
+TextChatService.SendingMessage:Connect(function(message: TextChatMessage)
+	if message.Text and message.Text ~= "" then
+		send(message.Text)
+	end
+end)
+
+task.spawn(function()
+	local commands = TextChatService:WaitForChild("TextChatCommands", 10)
+	local cmd = commands and commands:WaitForChild("RSPSNickCommand", 10) :: TextChatCommand?
+	if cmd then
+		cmd.Triggered:Connect(function(_source, text)
+			send(text)
+		end)
+	end
+end)
+
+-- Studio shows the sender's own message locally right away (it is never delivered).
+-- Show that copy under the RSPS name; the relayed copy is skipped for the sender.
+TextChatService.OnIncomingMessage = function(message: TextChatMessage)
+	local source = message.TextSource
+	if source and source.UserId == localPlayer.UserId then
+		local props = Instance.new("TextChatMessageProperties")
+		props.PrefixText = prefix(nameOf(localPlayer)) .. ":"
+		return props
+	end
+	return nil
+end
+
+-- Incoming relayed messages.
+show.OnClientEvent:Connect(function(msg: any)
+	if type(msg) ~= "table" or type(msg.text) ~= "string" then
+		return
+	end
+	local channel = general
+	if not channel then
+		return
+	end
+	if msg.kind == "chat" then
+		local p = msg.player
+		if p ~= localPlayer then
+			channel:DisplaySystemMessage(
+				('%s: <font color="#FFFFFF">%s</font>'):format(prefix(tostring(msg.name)), escape(msg.text))
+			)
+		end
+		-- the sender's own bubble already comes from Studio's local copy of the message
+		local head = p ~= localPlayer and typeof(p) == "Instance" and p:IsA("Player") and p.Character
+			and p.Character:FindFirstChild("Head")
+		if head then
+			pcall(function()
+				TextChatService:DisplayBubble(head, msg.text)
+			end)
+		end
+	else
+		channel:DisplaySystemMessage(('<font color="#AAAAAA"><i>%s</i></font>'):format(escape(msg.text)))
+	end
+end)
+
+-- Player list: Roblox's built-in list can't show custom names, so replace it.
+local function hideCoreList()
+	for _ = 1, 20 do
+		if pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+		end) then
+			return
+		end
+		task.wait(0.5)
+	end
+end
+task.spawn(hideCoreList)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "RSPSPlayerList"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 5
+local frame = Instance.new("Frame")
+frame.AnchorPoint = Vector2.new(1, 0)
+frame.Position = UDim2.new(1, -10, 0, 10)
+frame.AutomaticSize = Enum.AutomaticSize.Y
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+frame.BackgroundTransparency = 0.3
+frame.BorderSizePixel = 0
+frame.Parent = gui
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 6)
+corner.Parent = frame
+local pad = Instance.new("UIPadding")
+pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 6), UDim.new(0, 6)
+pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
+pad.Parent = frame
+local layout = Instance.new("UIListLayout")
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Padding = UDim.new(0, 2)
+layout.Parent = frame
+gui.Parent = localPlayer:WaitForChild("PlayerGui")
+
+local NAME_W, STAT_W, ROW_H = 150, 60, 20
+
+local function label(parent: Instance, text: string, width: number, rich: boolean, bold: boolean, align)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Size = UDim2.fromOffset(width, ROW_H)
+	l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+	l.TextSize = 14
+	l.TextColor3 = Color3.new(1, 1, 1)
+	l.TextXAlignment = align or Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.RichText = rich
+	l.Text = text
+	l.Parent = parent
+	return l
+end
+
+local function statNames(): { string }
+	local names, seen = {}, {}
+	for _, p in Players:GetPlayers() do
+		local ls = p:FindFirstChild("leaderstats")
+		if ls then
+			for _, v in ls:GetChildren() do
+				if v:IsA("ValueBase") and not seen[v.Name] then
+					seen[v.Name] = true
+					table.insert(names, v.Name)
+				end
+			end
+		end
+	end
+	return names
+end
+
+local dirty = true
+local function rebuild()
+	for _, c in frame:GetChildren() do
+		if c:IsA("Frame") then
+			c:Destroy()
+		end
+	end
+	local stats = statNames()
+	frame.Size = UDim2.fromOffset(NAME_W + STAT_W * #stats + 16, 0)
+	local function row(order: number)
+		local r = Instance.new("Frame")
+		r.BackgroundTransparency = 1
+		r.Size = UDim2.fromOffset(NAME_W + STAT_W * #stats, ROW_H)
+		r.LayoutOrder = order
+		local h = Instance.new("UIListLayout")
+		h.FillDirection = Enum.FillDirection.Horizontal
+		h.SortOrder = Enum.SortOrder.LayoutOrder
+		h.Parent = r
+		r.Parent = frame
+		return r
+	end
+	local header = row(0)
+	label(header, ("Players (%d)"):format(#Players:GetPlayers()), NAME_W, false, true)
+	for _, s in stats do
+		label(header, s, STAT_W, false, true, Enum.TextXAlignment.Right)
+	end
+	local list = Players:GetPlayers()
+	table.sort(list, function(a, b)
+		return nameOf(a):lower() < nameOf(b):lower()
+	end)
+	for i, p in list do
+		local r = row(i)
+		local name = nameOf(p)
+		label(r, prefix(name) .. (p == localPlayer and ' <font color="#AAAAAA">(you)</font>' or ""), NAME_W, true, false)
+		local ls = p:FindFirstChild("leaderstats")
+		for _, s in stats do
+			local v = ls and ls:FindFirstChild(s)
+			label(r, v and tostring((v :: any).Value) or "", STAT_W, false, false, Enum.TextXAlignment.Right)
+		end
+	end
+	dirty = false
+end
+
+local function markDirty()
+	dirty = true
+end
+
+local function watch(p: Player)
+	p:GetAttributeChangedSignal("RSPSName"):Connect(markDirty)
+	p.ChildAdded:Connect(markDirty)
+	p.DescendantAdded:Connect(function(d)
+		if d:IsA("ValueBase") then
+			d.Changed:Connect(markDirty)
+			markDirty()
+		end
+	end)
+	for _, d in p:GetDescendants() do
+		if d:IsA("ValueBase") then
+			d.Changed:Connect(markDirty)
+		end
+	end
+	markDirty()
+end
+Players.PlayerAdded:Connect(watch)
+Players.PlayerRemoving:Connect(markDirty)
+for _, p in Players:GetPlayers() do
+	watch(p)
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == Enum.KeyCode.Tab then
+		frame.Visible = not frame.Visible
+	end
+end)
+
+while true do
+	if dirty then
+		rebuild()
+	end
+	task.wait(0.25)
+end

@@ -1,0 +1,93 @@
+"""Companion plugin build, host API and join-order name claiming (no Roblox needed).
+
+    python -m unittest tests.test_companion -v
+"""
+
+import asyncio
+import json
+import os
+import sys
+import unittest
+import xml.dom.minidom
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from rsps import companion  # noqa: E402
+from rsps.tunnel import HostSession, HostTunnel  # noqa: E402
+
+PORT = 46000 + os.getpid() % 1000
+
+
+def session(sid: bytes, name: str, first_data: float, authed=True):
+    s = HostSession(sid, "p2p")
+    s.authed, s.name, s.first_data = authed, name, first_data
+    return s
+
+
+class Build(unittest.TestCase):
+    def test_plugin_xml(self):
+        doc = xml.dom.minidom.parseString(companion.build_plugin(12345))
+        items = doc.getElementsByTagName("Item")
+        self.assertEqual([i.getAttribute("class") for i in items], ["Script", "StringValue", "StringValue"])
+        src = doc.getElementsByTagName("ProtectedString")[0].firstChild.data
+        self.assertIn("http://127.0.0.1:12345/rsps", src)
+        values = {v.parentNode.getElementsByTagName("string")[0].firstChild.data: v.firstChild.data
+                  for v in doc.getElementsByTagName("string") if v.getAttribute("name") == "Value"}
+        self.assertIn("RSPSCompanion", values["ServerSource"])
+        self.assertIn("SendingMessage", values["ClientSource"])
+
+    def test_model_xml(self):
+        doc = xml.dom.minidom.parseString(companion.build_model())
+        classes = [i.getAttribute("class") for i in doc.getElementsByTagName("Item")]
+        self.assertEqual(classes, ["Script", "LocalScript"])
+
+
+class Claims(unittest.TestCase):
+    def test_join_order(self):
+        t = HostTunnel(log=lambda m: None)
+        t.sessions = {b"b" * 8: session(b"b" * 8, "Bob", 20.0),
+                      b"a" * 8: session(b"a" * 8, "Alice", 10.0),
+                      b"c" * 8: session(b"c" * 8, "Carol", 0.0),          # no Studio traffic yet
+                      b"d" * 8: session(b"d" * 8, "Dan", 5.0, authed=False)}
+        self.assertEqual(t.claim_name(), "Alice")
+        self.assertEqual(t.claim_name(), "Bob")
+        self.assertIsNone(t.claim_name())
+
+
+class API(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.logs = []
+        self.tunnel = HostTunnel(log=lambda m: None)
+        self.tunnel.sessions = {b"a" * 8: session(b"a" * 8, "Alice", 1.0)}
+        self.api = companion.CompanionAPI(self.tunnel, 53640, True, self.logs.append, PORT)
+        await self.api.start()
+
+    async def asyncTearDown(self):
+        self.api.close()
+
+    async def req(self, method, path, body=None):
+        r, w = await asyncio.open_connection("127.0.0.1", PORT)
+        data = json.dumps(body).encode() if body is not None else b""
+        w.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+        raw = await r.read()
+        w.close()
+        head, _, payload = raw.partition(b"\r\n\r\n")
+        return int(head.split()[1]), json.loads(payload)
+
+    async def test_routes(self):
+        self.assertEqual(await self.req("GET", "/rsps/hello"),
+                         (200, {"rsps": 1, "studio_port": 53640, "companion": True, "debug": False}))
+        self.assertEqual(await self.req("GET", "/rsps/claim?player=Player1"),
+                         (200, {"name": "Alice", "token": (b"a" * 8).hex()}))
+        self.assertEqual(await self.req("GET", "/rsps/claim?player=Player2"), (200, {"name": None, "token": None}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
+        self.tunnel._close_session(self.tunnel.sessions[b"a" * 8], "client disconnected")
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [(b"a" * 8).hex()]}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
+        await self.req("POST", "/rsps/log", {"name": "Alice", "text": "hello"})
+        self.assertIn("chat <Alice> hello", self.logs)
+        self.assertEqual((await self.req("GET", "/nope"))[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
