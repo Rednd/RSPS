@@ -163,6 +163,8 @@ client: -task StartClient -placeId 0 -universeId 0 -server {server} -port {port}
 
 These come from the command lines of Studio's own *Test → Clients and Servers* windows. Note that the server takes `-localProjectFile`: the older `-localPlaceFile` now fails with *"Cannot open place file for reading"*. Studio's own client also gets `-rbxTransportPort`/`-rbxTransportToken` for its newer transport. Without them, the client logs *"falling back from RbxTransport to RakNet"* and connects over RakNet, which is what RSPS tunnels. Joining players don't need the place file.
 
+**The server loads `server.rbxl`, not `{place}`.** A Studio server started this way ignores the file it's given and always opens `server.rbxl` in Studio's Roblox folder (`%LOCALAPPDATA%\Roblox` on Windows, the same folder inside the Vinegar prefix). That's the scratch copy Studio's own *Clients and Servers* test writes. So before launching, RSPS copies the chosen place there. `.rbxlx` files work too. Without the copy, a hosted server would run whatever place you last play-tested in Studio.
+
 Roblox doesn't document these flags. If a Studio update breaks hosting or joining:
 
 1. Open any place in Studio → **Test** tab → **Clients and Servers** → **Start**.

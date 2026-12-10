@@ -138,6 +138,13 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
         if opts.place:
             install = studio.detect(cfg)
             cmd = studio.build_server_cmd(install, cfg, opts.place, opts.studio_port)
+            staged = studio.stage_server_place(opts.place)
+            if staged:
+                log(f"loaded {Path(opts.place).name} as Studio's server place ({len(staged)} location"
+                    f"{'s' if len(staged) != 1 else ''})")
+            else:
+                log("warning: no Studio Roblox folder found; the server may load the last place "
+                    "you play-tested in Studio instead of the one you chose")
             log("starting Studio server: " + " ".join(cmd))
             logf = C.config_dir() / "studio-server.log"
             logf.parent.mkdir(parents=True, exist_ok=True)

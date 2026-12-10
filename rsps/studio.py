@@ -230,6 +230,43 @@ _LOG_PATTERNS = ("Open Place failure", "Invalid Launch Intent", "player-hosted",
                  "PlaceSessionConfiguration] soundnessCheckError", "Launch Intent is")
 
 
+def roblox_data_dirs() -> list[Path]:
+    """Studio's per-user Roblox folders on this machine (existing ones only)."""
+    if sys.platform == "win32":
+        roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"]
+    elif sys.platform == "darwin":
+        roots = [Path.home() / "Documents" / "Roblox",
+                 Path.home() / "Library" / "Application Support" / "Roblox"]
+    else:
+        prefixes = Path.home() / ".var" / "app" / VINEGAR_FLATPAK / "data" / "vinegar" / "prefixes"
+        native = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "vinegar" / "prefixes"
+        roots = [Path(p) for base in (prefixes, native)
+                 for p in glob.glob(str(base / "*" / "drive_c" / "users" / "*" / "AppData" / "Local" / "Roblox"))]
+    return [r for r in roots if r.is_dir()]
+
+
+SERVER_PLACE_FILE = "server.rbxl"
+
+
+def stage_server_place(place: str) -> list[Path]:
+    """Copy `place` to where a Studio server actually loads its place from.
+
+    `-task StartServer` ignores the place given on its command line and always
+    opens server.rbxl in Studio's Roblox folder, the scratch copy that Studio's
+    own Test > Clients and Servers writes. Without this, a hosted server runs
+    whatever place was last play-tested in Studio.
+    """
+    src = Path(place).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"place file not found: {src}")
+    written = []
+    for d in roblox_data_dirs():
+        dst = d / SERVER_PLACE_FILE
+        shutil.copyfile(src, dst)
+        written.append(dst)
+    return written
+
+
 def studio_log_dirs() -> list[Path]:
     if sys.platform == "win32":
         return [Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"]
