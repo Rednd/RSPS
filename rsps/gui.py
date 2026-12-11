@@ -44,6 +44,9 @@ class App:
         self.cfg = C.load()
         self.runner = AsyncRunner()
         self.logq: queue.Queue[str] = queue.Queue()
+        # Tk may only be used from the main thread (macOS's Tk crashes the whole app
+        # otherwise), so worker threads hand UI work over through this queue.
+        self.uiq: queue.Queue = queue.Queue()
         self.host_job = self.host_stop = None
         self.join_job = self.join_stop = None
         self.servers: dict[str, dict] = {}
@@ -81,7 +84,20 @@ class App:
     def log(self, msg: str):
         self.logq.put(time.strftime("[%H:%M:%S] ") + msg)
 
+    def ui(self, fn, *args):
+        """Run fn(*args) on the Tk thread. Safe to call from any thread."""
+        self.uiq.put((fn, args))
+
     def _drain_log(self):
+        while True:
+            try:
+                fn, args = self.uiq.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn(*args)
+            except Exception as e:  # keep the UI loop alive
+                self.log(f"UI error: {e}")
         while True:
             try:
                 line = self.logq.get_nowait()
@@ -160,7 +176,7 @@ class App:
                     **s, "source": "lan", "players": "?", "modes": ["lan"]}
         except OSError as e:
             errors.append(f"LAN: {e}")
-        self.root.after(0, self._show_servers, found, errors)
+        self.ui(self._show_servers, found, errors)
 
     def _show_servers(self, found, errors):
         self.servers = found
@@ -201,13 +217,15 @@ class App:
             return
         from .services import resolve_target
 
+        mode = self.join_mode.get()  # read Tk state here, not in the worker
+
         def work():
             try:
                 t = resolve_target(text, self.cfg)
             except MasterError as e:
                 self.log(str(e))
                 return
-            self.root.after(0, self._start_join, t, self.join_mode.get())
+            self.ui(self._start_join, t, mode)
         threading.Thread(target=work, daemon=True).start()
 
     def _start_join(self, target: JoinTarget, mode: str):

@@ -23,7 +23,8 @@ if [ $# -eq 0 ] || [ "$1" = "gui" ]; then NEED_TK=1; fi
 usable() {
 	[ -n "$1" ] || return 1
 	if [ "$NEED_TK" = 1 ]; then
-		"$1" -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1
+		# Tk 8.6+: Apple's built-in python3 has Tk 8.5, which crashes on current macOS.
+		"$1" -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 9) or tkinter.TkVersion < 8.6)' >/dev/null 2>&1
 	else
 		"$1" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1
 	fi
@@ -35,10 +36,15 @@ download_python() {
 	Darwin) os=apple-darwin ;;
 	*) echo "RSPS: no portable Python for $(uname -s); please install Python 3.9+." >&2; return 1 ;;
 	esac
-	case "$(uname -m)" in
+	machine=$(uname -m)
+	# A Terminal running under Rosetta reports x86_64 on Apple Silicon; use the native build.
+	if [ "$os" = apple-darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+		machine=arm64
+	fi
+	case "$machine" in
 	x86_64 | amd64) arch=x86_64 ;;
 	arm64 | aarch64) arch=aarch64 ;;
-	*) echo "RSPS: no portable Python for $(uname -m); please install Python 3.9+." >&2; return 1 ;;
+	*) echo "RSPS: no portable Python for $machine; please install Python 3.9+." >&2; return 1 ;;
 	esac
 	case "$arch-$os" in
 	x86_64-unknown-linux-gnu) sum=d9f2542139c783f5a26c42fec82b6a3cb0b1a3bef3b3863e3db9e7d67b650122 ;;
@@ -79,6 +85,10 @@ download_python() {
 	rm -rf "$HERE/python"
 	mv "$tmp/python" "$HERE/python"
 	rm -rf "$tmp"
+	# If the project came from a browser download, macOS may have quarantined files.
+	if command -v xattr >/dev/null 2>&1; then
+		xattr -dr com.apple.quarantine "$HERE/python" 2>/dev/null || true
+	fi
 	echo "RSPS: portable Python ready."
 }
 
@@ -103,4 +113,17 @@ if [ -z "$PY" ]; then
 	PY="$HERE/python/bin/python3"
 fi
 
-exec "$PY" rsps.py "$@"
+# Print a Python traceback even if the process is killed by a crash signal.
+export PYTHONFAULTHANDLER=1
+rc=0
+"$PY" rsps.py "$@" || rc=$?
+if [ "$rc" -ne 0 ]; then
+	echo >&2
+	if [ "$rc" -gt 128 ]; then
+		echo "RSPS crashed (signal $((rc - 128))) using $PY" >&2
+	else
+		echo "RSPS exited with error code $rc using $PY" >&2
+	fi
+	echo "Please send everything shown in this window when reporting the problem." >&2
+fi
+exit "$rc"
