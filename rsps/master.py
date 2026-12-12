@@ -23,7 +23,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from . import __version__
 from . import protocol as P
 
 log = logging.getLogger("rsps.master")
@@ -102,7 +101,6 @@ class MasterState:
                 "tunnel_port": _int(body.get("tunnel_port"), 1, 65535, P.TUNNEL_PORT),
                 "public_ip": ip,
                 "advertise_ip": _clip(body.get("advertise_ip"), 255),
-                "version": _clip(body.get("version"), 16),
                 "created": now,
                 "last_seen": now,
                 "udp_ep": None,
@@ -183,7 +181,6 @@ class MasterState:
             "studio_port": srv["studio_port"],
             "tunnel_port": srv["tunnel_port"],
             "p2p_ready": srv["udp_ep"] is not None,
-            "version": srv["version"],
             "uptime": int(time.time() - srv["created"]),
         }
 
@@ -210,7 +207,7 @@ class MasterState:
 class _Handler(BaseHTTPRequestHandler):
     state: MasterState = None  # set by factory
     trust_proxy = False
-    server_version = f"rsps-master/{__version__}"
+    server_version = "rsps-master"
 
     def log_message(self, fmt, *args):
         log.debug("%s - %s", self.client_ip(), fmt % args)
@@ -244,7 +241,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path.rstrip("/")
         if path == "/api/health":
-            return self._send(200, {"ok": True, "version": __version__,
+            return self._send(200, {"ok": True,
                                     "servers": len(self.state.servers),
                                     "relay": self.state.relay_enabled,
                                     "udp_port": self.state.udp_port})

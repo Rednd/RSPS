@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import __version__
 from . import companion
 from . import config as C
 from . import lan
@@ -31,7 +30,7 @@ def _http(method: str, url: str, body: dict | None = None, timeout=8.0):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json",
-                                          "User-Agent": f"rsps/{__version__}"})
+                                          "User-Agent": "rsps"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
@@ -192,7 +191,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             info = {"name": opts.name, "description": opts.description, "place": place_name,
                     "host_name": cfg["player_name"], "max_players": opts.max_players,
                     "password": bool(opts.password), "modes": modes, "studio_port": opts.studio_port,
-                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__}
+                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip}
             r = await asyncio.to_thread(api.register, info)
             master_ep = await asyncio.to_thread(resolve_udp, api.host, int(r["udp_port"]))
             tunnel.set_master(master_ep, r["id"], r["secret"])

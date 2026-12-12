@@ -9,7 +9,6 @@ import signal
 import sys
 import time
 
-from . import __version__
 from . import config as C
 from . import lan
 from . import protocol as P
@@ -182,7 +181,6 @@ def cmd_gui(a, cfg):
 
 def build_parser():
     p = argparse.ArgumentParser(prog="rsps", description="Private servers for Roblox Studio local servers.")
-    p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd")
 
     m = sub.add_parser("master", help="run the central master / rendezvous / relay server")

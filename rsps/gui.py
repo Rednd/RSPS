@@ -10,7 +10,6 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__
 from . import config as C
 from . import lan
 from . import studio
@@ -51,7 +50,7 @@ class App:
         self.join_job = self.join_stop = None
         self.servers: dict[str, dict] = {}
 
-        root.title(f"RSPS - Roblox Studio private servers  v{__version__}")
+        root.title("RSPS - Roblox Studio private servers")
         root.geometry("900x640")
         root.minsize(760, 520)
 
