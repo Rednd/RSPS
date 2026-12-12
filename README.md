@@ -287,7 +287,7 @@ client: -task StartClient -placeId 0 -universeId 0 -server {server} -port {port}
 - `GET /api/servers`: list online servers.
 - `GET /api/servers/{id}`: one server.
 - `GET /api/health`: health check, including the master's UDP port and whether relay is on.
-- `POST /api/servers`: register a server. Body: `{name, description, place, host_name, max_players, password: bool, modes, studio_port, tunnel_port, advertise_ip, version}`. Response: `{id, secret, your_ip, udp_port, relay, heartbeat_interval}`.
+- `POST /api/servers`: register a server. Body: `{name, description, place, host_name, max_players, password: bool, modes, studio_port, tunnel_port, advertise_ip}`. Response: `{id, secret, your_ip, udp_port, relay, heartbeat_interval}`.
 - `POST /api/servers/{id}/heartbeat`: body `{secret, players}`. Servers are dropped after 45 s without one.
 - `POST /api/servers/{id}/unregister`: body `{secret}`.
 

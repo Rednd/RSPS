@@ -7,7 +7,6 @@ import json
 import socket
 import time
 
-from . import __version__
 from . import protocol as P
 
 BEACON_INTERVAL = 3.0
@@ -20,7 +19,7 @@ async def broadcast_loop(info: dict, port: int = P.LAN_PORT):
     sock.setblocking(False)
     try:
         while True:
-            beacon = json.dumps({"rsps": P.PROTOCOL_VERSION, "version": __version__, **info}).encode()
+            beacon = json.dumps({"rsps": P.PROTOCOL_VERSION, **info}).encode()
             for dest in ("255.255.255.255", "<broadcast>"):
                 try:
                     sock.sendto(beacon, (dest, port))

@@ -14,7 +14,6 @@ import os
 import socket
 import time
 
-from . import __version__
 from . import protocol as P
 
 
@@ -344,8 +343,8 @@ class HostTunnel(asyncio.DatagramProtocol):
         self._send_accept(s)
 
     def _send_accept(self, s):
-        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, {"motd": self.motd, "version": __version__,
-                                                               "voice": self.voice}), s.reply_addr)
+        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, {"motd": self.motd, "voice": self.voice}),
+                              s.reply_addr)
 
 
 # --------------------------------------------------------------------------- client
@@ -473,8 +472,7 @@ class ClientTunnel:
         loop = asyncio.get_running_loop()
         self._accept_fut = loop.create_future()
         auth = P.auth_token(self.password, self.session) if self.password else ""
-        hello = P.jframe(P.T_HELLO, self.session, {"auth": auth, "name": self.name, "version": __version__,
-                                                    "voice": self.voice})
+        hello = P.jframe(P.T_HELLO, self.session, {"auth": auth, "name": self.name, "voice": self.voice})
         end = loop.time() + timeout
         while not self._accept_fut.done() and loop.time() < end:
             for ep in targets:

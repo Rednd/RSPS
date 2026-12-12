@@ -4,7 +4,7 @@ All tunnel traffic is UDP. Two kinds of datagrams exist:
 
 * Master control:  b"M" + JSON           (client/host <-> master)
 * Peer frames:     type(1) + session(8) + payload
-      H  hello      client -> host   payload: JSON {auth, name, version}
+      H  hello      client -> host   payload: JSON {auth, name}
       A  accept     host   -> client payload: JSON {motd}
       X  reject     either           payload: JSON {reason}
       D  data       either           payload: raw Studio (RakNet) datagram
