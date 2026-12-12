@@ -71,7 +71,6 @@ class MasterState:
         self.sessions: dict[bytes, dict] = {}
         self.relay_enabled = relay_enabled
         self.udp_port = public_udp_port or udp_port
-        self.stats = {"relayed_bytes": 0, "relayed_packets": 0}
 
     # ---------- HTTP side ----------
     def register(self, body: dict, ip: str) -> tuple[int, dict]:
@@ -312,9 +311,6 @@ class MasterUDP(asyncio.DatagramProtocol):
     def handle_control(self, msg, addr):
         t = msg.get("t")
         st = self.state
-        if t == "ping":
-            return self.send({"t": "pong", "ep": list(addr)}, addr)
-
         if t == "host_hello":
             with st.lock:
                 srv = st._auth(str(msg.get("id")), msg)
@@ -350,7 +346,7 @@ class MasterUDP(asyncio.DatagramProtocol):
                     return self.send({"t": "error", "msg": "master is busy"}, addr)
                 st.sessions[session] = {
                     "host_ep": srv["udp_ep"], "client_ep": addr,
-                    "relay": mode == "relay", "last": time.time(), "server": srv["id"],
+                    "relay": mode == "relay", "last": time.time(),
                 }
                 host_ep, host_local = srv["udp_ep"], srv["local_eps"]
             client_local = [list(e) for e in (P.to_ep(x) for x in msg.get("local", [])[:8]) if e]
@@ -379,8 +375,6 @@ class MasterUDP(asyncio.DatagramProtocol):
         else:
             return
         sess["last"] = time.time()
-        st.stats["relayed_bytes"] += len(data)
-        st.stats["relayed_packets"] += 1
         self.transport.sendto(data, dest)
 
 

@@ -45,10 +45,9 @@ class HostSession:
         self.opening = False
         self.upstream = None
         self.name = ""
-        self.created = self.last = time.time()
+        self.last = time.time()
         self.punch_targets: list = []
         self.punch_until = 0.0
-        self.rx = self.tx = 0
         self.first_data = 0.0      # when Studio traffic first flowed (join order)
         self.name_claimed = False
         self.voice = False         # this player's launcher wants voice chat
@@ -122,10 +121,6 @@ class HostTunnel(asyncio.DatagramProtocol):
             return None
         waiting[0].name_claimed = True
         return waiting[0].name or None, waiting[0].session.hex()
-
-    def claim_name(self):
-        c = self.claim()
-        return c[0] if c else None
 
     def take_departed(self) -> list[str]:
         gone, self.departed = self.departed, []
@@ -231,7 +226,6 @@ class HostTunnel(asyncio.DatagramProtocol):
             s.reply_addr = addr
             if not s.first_data:
                 s.first_data = s.last
-            s.rx += len(payload)
             s.upstream.sendto(payload)
         elif ftype == P.T_KEEPALIVE:
             s.reply_addr = addr
@@ -336,7 +330,6 @@ class HostTunnel(asyncio.DatagramProtocol):
 
         def back(data, _addr, s=s):
             if s.reply_addr and self.transport:
-                s.tx += len(data)
                 self.transport.sendto(P.frame(P.T_DATA, s.session, data), s.reply_addr)
         try:
             s.upstream, _ = await loop.create_datagram_endpoint(

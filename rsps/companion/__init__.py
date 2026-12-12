@@ -16,10 +16,7 @@ to recognise an RSPS-hosted server, claim player names and mirror chat to the lo
 from __future__ import annotations
 
 import asyncio
-import glob
 import json
-import os
-import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape
@@ -65,18 +62,9 @@ def build_model() -> str:
 
 def plugin_dirs() -> list[Path]:
     """Studio's local plugin folders on this machine (existing Roblox installs only)."""
-    if sys.platform == "win32":
-        roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"]
-    elif sys.platform == "darwin":
-        roots = [Path.home() / "Documents" / "Roblox"]
-    else:
-        roots = []
-        for base in (Path.home() / ".var" / "app" / "org.vinegarhq.Vinegar" / "data" / "vinegar" / "prefixes",
-                     Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "vinegar"
-                     / "prefixes"):
-            roots += [Path(p) for p in glob.glob(str(base / "*" / "drive_c" / "users" / "*" / "AppData"
-                                                     / "Local" / "Roblox"))]
-    return [r / "Plugins" for r in roots if r.is_dir()]
+    from ..studio import roblox_data_dirs
+    # on macOS Studio reads plugins from ~/Documents/Roblox only, not Application Support
+    return [d / "Plugins" for d in roblox_data_dirs() if "Application Support" not in d.parts]
 
 
 def install(port: int = COMPANION_PORT) -> list[tuple[Path, bool]]:

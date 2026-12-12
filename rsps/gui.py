@@ -14,7 +14,7 @@ from . import __version__
 from . import config as C
 from . import lan
 from . import studio
-from .services import (HostOptions, JoinTarget, MasterAPI, MasterError, run_host, run_join)
+from .services import HostOptions, JoinTarget, MasterAPI, MasterError, resolve_target, run_host, run_join
 
 
 class AsyncRunner:
@@ -229,16 +229,13 @@ class App:
             if mode == "auto":
                 mode = "tunnel"  # carries your name/password; 'direct' bypasses RSPS entirely
         else:
-            target = JoinTarget(s["address"], s["studio_port"], s["tunnel_port"], s["id"], s["modes"],
-                                s["name"], s["password"])
+            target = JoinTarget.from_master(s)
         self._start_join(target, mode)
 
     def join_manual(self):
         text = self.manual.get().strip()
         if not text:
             return
-        from .services import resolve_target
-
         mode = self.join_mode.get()  # read Tk state here, not in the worker
 
         def work():
