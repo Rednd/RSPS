@@ -34,14 +34,29 @@ def _http(method: str, url: str, body: dict | None = None, timeout=8.0):
                                           "User-Agent": f"rsps/{__version__}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read() or b"{}")
+            raw = r.read()
+            try:
+                return r.status, json.loads(raw or b"{}")
+            except ValueError:
+                raise MasterError(_not_json(url, r.status, r.headers.get("Content-Type"), raw)) from None
     except urllib.error.HTTPError as e:
+        raw = e.read()
         try:
-            return e.code, json.loads(e.read() or b"{}")
+            return e.code, json.loads(raw or b"{}")
         except ValueError:
-            return e.code, {"error": str(e)}
-    except (urllib.error.URLError, OSError, ValueError) as e:
+            return e.code, {"error": _not_json(url, e.code, e.headers.get("Content-Type"), raw)}
+    except (urllib.error.URLError, OSError) as e:
         raise MasterError(f"cannot reach master {url}: {e}")
+
+
+def _not_json(url, status, ctype, raw: bytes) -> str:
+    """Explain a response that isn't the master's JSON (usually a proxy or default web page)."""
+    snippet = " ".join(raw[:120].decode("utf-8", "replace").split())
+    hint = ""
+    if url.startswith("http://"):
+        hint = " If the master is served over HTTPS, set the master URL to https://..."
+    return (f"{url} answered with HTTP {status} ({ctype or 'no content type'}), not the RSPS master API: "
+            f"{snippet!r}. Check the master URL, or the web server/proxy in front of the master.{hint}")
 
 
 class MasterAPI:
