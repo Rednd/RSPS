@@ -210,7 +210,8 @@ def build_parser():
     h.add_argument("--no-p2p", action="store_true")
     h.add_argument("--no-relay", action="store_true")
     h.add_argument("--port-forwarded", action="store_true",
-                   help="you forwarded the tunnel port (UDP) and/or Studio port (UDP); advertise direct modes")
+                   help="you forwarded the UDP tunnel port; advertise tunnel joins. Forward the tunnel "
+                        "port, not Studio's port: Studio's port has no password check")
     h.add_argument("--advertise-ip", help="public IP/hostname to show instead of the one the master sees")
     h.add_argument("--no-studio", action="store_true", help="don't launch Studio; tunnel to one already running")
     h.add_argument("--no-companion", action="store_true",

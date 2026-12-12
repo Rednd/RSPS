@@ -276,7 +276,7 @@ class App:
                 ("lan", "Broadcast on LAN"),
                 ("p2p", "Allow P2P (NAT hole punching)"),
                 ("relay", "Allow relay through master (fallback)"),
-                ("forwarded", "I port-forwarded UDP tunnel/Studio ports (direct connect)"),
+                ("forwarded", "I port-forwarded the UDP tunnel port"),
                 ("no_studio", "Don't launch Studio (a Studio server is already running)"),
                 ("companion", "Chat + player names (installs the RSPS Studio plugin)"))):
             ttk.Checkbutton(opts, text=text, variable=self.hv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=4)
@@ -284,8 +284,9 @@ class App:
         self.host_btn = ttk.Button(f, text="Start hosting", command=self.toggle_host)
         self.host_btn.grid(row=7, column=1, sticky="e")
         ttk.Label(f, foreground="gray", wraplength=700, justify="left", text=(
-            "Ports: Studio server UDP {s}, tunnel UDP {t}. For port forwarding, forward the tunnel port "
-            "(and the Studio port for raw 'direct' joins) as UDP to this computer.").format(
+            "Port forwarding: forward the tunnel port, UDP {t}, to this computer. Don't forward Studio's "
+            "port (UDP {s}): it has no password, so anyone could join straight to Studio, skipping the "
+            "password check, names and chat. Players joining through the tunnel get all of those.").format(
             s=self.cfg["studio_port"], t=self.cfg["tunnel_port"])).grid(row=8, column=0, columnspan=2, sticky="w",
                                                                         pady=8)
 

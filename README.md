@@ -147,7 +147,8 @@ Everyone needs Roblox Studio installed and signed in. Joining players don't need
 
 - **P2P** works through most home routers. It fails when *both* sides are behind symmetric NAT or CGNAT. In that case `auto` falls back to relay.
 - **Relay** uses the master's bandwidth. Run the master with `--no-relay` to disable it.
-- **Port forwarding:** forward UDP 53641 (and 53640 if you want raw `direct` joins). Then host with `--port-forwarded`, optionally adding `--advertise-ip my.ddns.name`.
+- **Port forwarding:** forward the **tunnel port, UDP 53641**. Then host with `--port-forwarded` (GUI: *I port-forwarded the UDP tunnel port*), optionally adding `--advertise-ip my.ddns.name`.
+- **Don't forward Studio's port (UDP 53640).** A player can connect straight to it in `direct` mode, skipping the tunnel. That skips the password check, and the player also gets no RSPS name. Only forward 53640 for an open server where that doesn't matter.
 - **Passwords** are checked by the host's tunnel with an HMAC challenge, so the password itself is never sent. They can't protect a forwarded Studio port, because Studio has no password of its own. If you set a password, don't forward 53640.
 
 ## Studio launch details
@@ -192,6 +193,8 @@ Studio's local servers don't deliver chat: messages reach the server but never a
 - **Names:** each player gets their RSPS display name (`player_name`, or `rsps join --as NAME`), shown above their character, in chat, and in a replacement player list (Tab toggles it). `/nick <name>` renames you in-game.
 - **Host log:** chat appears in the host's log.
 - **Leaving:** when a player clicks *Leave* (or their launcher disconnects), the host tells the plugin, which removes them from the server within about a second. Without the companion, Studio keeps the player's character until their connection times out, because the closed client never says goodbye.
+
+**Without the plugin, connections still work.** Passwords, tunnelling, P2P, relay, the server list and LAN discovery are all handled by the RSPS launcher, not by Studio. What you lose is chat, names, the player list, `/nick`, instant removal on Leave, and the `--studio-output` mirror. Only the host needs the plugin; joining players don't.
 
 **How it gets into the game:** when hosting, RSPS installs a small Studio plugin, `RSPSCompanion.rbxmx`, into Studio's local plugin folder. In each Studio server it asks the local RSPS host, over HTTP on `127.0.0.1:53643`, whether it's an RSPS-hosted server. If it is, the plugin injects the companion scripts at runtime and fetches each player's name. In every other Studio session (editing, your own play tests) nobody answers, and the plugin does nothing. Your place files are never modified.
 
