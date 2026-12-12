@@ -42,7 +42,7 @@ if /i "%ARCH%"=="AMD64" (
 	set "PBS_TRIPLE=aarch64-pc-windows-msvc"
 	set "PBS_SUM=2174dfc35e62d051b35e846f18572e3c1f68ac8fc1a1b2be975fffaa2330bf78"
 ) else (
-	echo RSPS: no portable Python for %ARCH% Windows; please install Python 3.9+ from python.org.
+	echo RSPS: %ARCH% Windows isn't supported: Roblox Studio needs 64-bit Windows.
 	goto fail
 )
 set "PBS_URL=https://github.com/astral-sh/python-build-standalone/releases/download/%PBS_TAG%/cpython-%PBS_VER%+%PBS_TAG%-%PBS_TRIPLE%-install_only.tar.gz"

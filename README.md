@@ -20,6 +20,15 @@ It's pure Python 3.9+ with no extra packages. It includes a GUI (tkinter) and a 
 
 The portable Python stays inside the project folder. Nothing is installed system-wide and your PATH isn't changed. To remove it, delete `python/`. The Windows download needs Windows 10 (1803) or newer.
 
+The launcher downloads the build that matches the machine:
+- **Windows:** x64 and ARM64.
+- **macOS:** Apple Silicon (tested) and Intel (untested, but expected to work). On Apple Silicon it gets the native build even when Terminal runs under Rosetta.
+- **Linux:** x86-64 (glibc) is tested.
+  - **Untested; may or may not work:** ARM64, RISC-V, POWER (ppc64le) and IBM Z (s390x), plus x86-64 and ARM64 on musl distros such as Alpine.
+  - The musl build has no tkinter, so the GUI needs the distro's Python there.
+
+32-bit systems aren't supported. That includes 32-bit Raspberry Pi OS, even on a 64-bit Pi.
+
 ```
  Studio client ──UDP──▶ RSPS client tunnel ══ tunnel / P2P / relay ══▶ RSPS host tunnel ──UDP──▶ Studio server
  (127.0.0.1:53650)                              ▲                                    (127.0.0.1:53640)

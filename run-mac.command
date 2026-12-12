@@ -31,27 +31,52 @@ usable() {
 }
 
 download_python() {
+	machine=$(uname -m)
 	case "$(uname -s)" in
-	Linux) os=unknown-linux-gnu ;;
-	Darwin) os=apple-darwin ;;
+	Darwin)
+		os=apple-darwin
+		# A Terminal running under Rosetta reports x86_64 on Apple Silicon; use the native build.
+		if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then machine=arm64; fi
+		;;
+	Linux)
+		os=unknown-linux-gnu
+		# musl-based distros (Alpine, ...) can't run the glibc builds
+		if ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; then
+			os=unknown-linux-musl
+		fi
+		# 64-bit kernel with a 32-bit userland (e.g. 32-bit Raspberry Pi OS) can't run 64-bit Python
+		if [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then machine="32-bit $machine"; fi
+		;;
 	*) echo "RSPS: no portable Python for $(uname -s); please install Python 3.9+." >&2; return 1 ;;
 	esac
-	machine=$(uname -m)
-	# A Terminal running under Rosetta reports x86_64 on Apple Silicon; use the native build.
-	if [ "$os" = apple-darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
-		machine=arm64
-	fi
 	case "$machine" in
 	x86_64 | amd64) arch=x86_64 ;;
-	arm64 | aarch64) arch=aarch64 ;;
-	*) echo "RSPS: no portable Python for $machine; please install Python 3.9+." >&2; return 1 ;;
+	aarch64 | arm64) arch=aarch64 ;;
+	ppc64le) arch=ppc64le ;;
+	riscv64) arch=riscv64 ;;
+	s390x) arch=s390x ;;
+	*) arch=$machine ;;
 	esac
 	case "$arch-$os" in
-	x86_64-unknown-linux-gnu) sum=d9f2542139c783f5a26c42fec82b6a3cb0b1a3bef3b3863e3db9e7d67b650122 ;;
-	aarch64-unknown-linux-gnu) sum=4d9a73041a0e06f8f55673fd6875920b1f7487df8e928ec1f90436c34b3d3da4 ;;
 	x86_64-apple-darwin) sum=0a8aa09ecadf0326222b04b9231f8817cbd83f6f0969633d0d438be22e60b4a1 ;;
 	aarch64-apple-darwin) sum=09bc5cc10372eb947395743c722b3521c6e9d951cacda831522029e2d9b1ace7 ;;
+	x86_64-unknown-linux-gnu) sum=d9f2542139c783f5a26c42fec82b6a3cb0b1a3bef3b3863e3db9e7d67b650122 ;;
+	aarch64-unknown-linux-gnu) sum=4d9a73041a0e06f8f55673fd6875920b1f7487df8e928ec1f90436c34b3d3da4 ;;
+	ppc64le-unknown-linux-gnu) sum=9ec487032233cb9fa251812860c44032f4200743bcb1acbdce177dedd04445c0 ;;
+	riscv64-unknown-linux-gnu) sum=3b1d6fb7d90f5d03911b87a5c222e1f0e7fde4559e38ecdc1b6c0f81ba8636e3 ;;
+	s390x-unknown-linux-gnu) sum=4826351c3c8d0ef3071d27e672240a2b3e2cbaa931d8fb37483cc0db38492af6 ;;
+	x86_64-unknown-linux-musl) sum=8d179fd7f4db99db4249f6f47d70155067927fb58a680965d13e51e77f117d2c ;;
+	aarch64-unknown-linux-musl) sum=3d63d0d332c47ab5c1018f7f93e24709e95e9d4c4a0eeb7583976c066058cead ;;
+	*)
+		echo "RSPS: no portable Python for $machine ($os). RSPS supports 64-bit systems only;" >&2
+		echo "      on other 64-bit systems, install Python 3.9+ (with tkinter for the GUI)." >&2
+		return 1
+		;;
 	esac
+	if [ "$os" = unknown-linux-musl ] && [ "$NEED_TK" = 1 ]; then
+		echo "RSPS: note: the portable Python for musl systems has no tkinter, so the GUI needs" >&2
+		echo "      your distro's Python (e.g. apk add python3 py3-tkinter); the CLI works without it." >&2
+	fi
 	file="cpython-$PBS_VER+$PBS_TAG-$arch-$os-install_only.tar.gz"
 
 	echo "RSPS: no compatible Python found; downloading portable Python $PBS_VER into $HERE/python ..."
