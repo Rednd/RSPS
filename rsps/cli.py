@@ -117,7 +117,8 @@ def cmd_join(a, cfg):
         voice_control = None
         if cfg["voice_chat"] and not a.no_voice:
             from .voice import VoiceControl
-            voice_control = VoiceControl(muted=a.mute, threshold=float(cfg["voice_threshold"]))
+            muted = a.mute or (cfg["voice_join_muted"] and not a.unmute)
+            voice_control = VoiceControl(muted=muted, threshold=float(cfg["voice_threshold"]))
         _run(lambda stop: run_join(target, cfg, mode, a.password or "", _log, not a.no_studio,
                                    a.master, stop, a.local_port, a.as_name, voice_control))
     except (TunnelError, MasterError, studio.StudioNotFound) as e:
@@ -254,7 +255,8 @@ def build_parser():
     j.add_argument("--no-studio", action="store_true", help="only run the tunnel")
     j.add_argument("--as", dest="as_name", metavar="NAME", help="display name for this join (default from config)")
     j.add_argument("--no-voice", action="store_true", help="don't join voice chat")
-    j.add_argument("--mute", action="store_true", help="join voice chat with your mic muted")
+    j.add_argument("--mute", action="store_true", help="join voice chat with your mic muted (the default)")
+    j.add_argument("--unmute", action="store_true", help="join voice chat with your mic on")
     j.set_defaults(fn=cmd_join)
 
     vs = sub.add_parser("voice-setup", help="install the audio package voice chat needs (into ./vendor)")

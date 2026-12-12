@@ -137,7 +137,7 @@ Proximity voice chat, built into the launcher. (Roblox's own voice chat only wor
 
 - **Setup, once per player:** click **Install voice** in the GUI, or run `rsps voice-setup`. It installs the `sounddevice` package into this project's `vendor/` folder, not system-wide. Linux also needs your distro's PortAudio (`sudo apt install libportaudio2`, `sudo pacman -S portaudio`, …).
 - **Use headphones.** There's no echo cancellation, so speakers feed back into your mic.
-- **Muting:** click the round mic button in the game's topbar, beside Roblox's chat button, or tick **Mute mic** in the launcher; the two stay in sync. From the command line, join with `--mute`.
+- **You join muted.** Unmute with the round mic button in the game's topbar, beside Roblox's chat button, or the **Mute mic** box in the launcher; the two stay in sync. To join with your mic on, set *Voice: join with mic muted* to `false` in Settings, `rsps config --set voice_join_muted=false`, or join with `--unmute`.
 - **Turning it off:** players untick **Voice chat** (or join with `--no-voice`). Hosts untick **Proximity voice chat** (or host with `--no-voice`).
 - **Mic sensitivity:** if background noise keeps your mic sending, raise `voice_threshold` (default 400) in Settings, or `rsps config --set voice_threshold=800`.
 

@@ -165,7 +165,7 @@ class App:
         vrow = ttk.Frame(f)
         vrow.pack(fill="x", pady=(6, 0))
         self.voice_on = tk.BooleanVar(value=bool(self.cfg["voice_chat"]))
-        self.voice_mute = tk.BooleanVar(value=False)
+        self.voice_mute = tk.BooleanVar(value=bool(self.cfg["voice_join_muted"]))
         ttk.Checkbutton(vrow, text="Voice chat (experimental)", variable=self.voice_on).pack(side="left")
         ttk.Checkbutton(vrow, text="Mute mic", variable=self.voice_mute,
                         command=lambda: setattr(self.voice_ctl, "muted", self.voice_mute.get())).pack(side="left",
@@ -256,6 +256,8 @@ class App:
             return
         self.log(f"joining {target.name or target.address} (mode {mode})")
         self.join_stop = self.runner.event()
+        if self.cfg["voice_join_muted"]:
+            self.voice_mute.set(True)          # every join starts muted
         self.voice_ctl.muted = self.voice_mute.get()
         self.voice_ctl.threshold = float(self.cfg["voice_threshold"])
         self.join_job = self.runner.submit(run_join(target, self.cfg, mode, pw, self.log,
@@ -361,6 +363,7 @@ class App:
             ("client_local_port", "Client local port"),
             ("lan_port", "LAN discovery port"),
             ("companion_port", "Companion API port (TCP, local)"),
+            ("voice_join_muted", "Voice: join with mic muted (true/false)"),
             ("voice_threshold", "Voice: mic sensitivity (speech level, higher = less sensitive)"),
             ("voice_range", "Voice: range when hosting (studs)"),
         ]

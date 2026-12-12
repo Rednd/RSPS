@@ -52,6 +52,7 @@ DEFAULTS = {
     "companion_port": 53643,   # TCP, 127.0.0.1 only: host API for the RSPS Studio plugin
     # voice chat (experimental, rsps/voice.py)
     "voice_chat": True,        # join voice chat when the host has it on
+    "voice_join_muted": True,  # start every join with the mic muted
     "voice_threshold": 400,    # mic level that counts as speech (higher = less sensitive)
     "voice_range": 80,         # host: studs at which voice fades out completely
 }
