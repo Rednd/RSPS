@@ -3,3 +3,5 @@ __pycache__/
 # portable Python downloaded by the run-* launchers
 /python/
 /.python-download/
+# voice chat audio package installed by `rsps voice-setup` (vc-test branch)
+/vendor/
