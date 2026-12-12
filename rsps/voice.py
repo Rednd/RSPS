@@ -10,7 +10,7 @@ Audio I/O uses the `sounddevice` package (PortAudio). It isn't part of Python, s
 system-wide). On Linux, PortAudio itself comes from the distro (libportaudio2 /
 portaudio).
 
-Audio format: 16 kHz mono, 20 ms frames, IMA ADPCM (4 bits/sample, about 70 kbit/s
+Audio format: 24 kHz mono, 20 ms frames, IMA ADPCM (4 bits/sample, about 110 kbit/s
 on the wire while talking; nothing is sent while silent).
 """
 
@@ -28,8 +28,8 @@ import threading
 import time
 from pathlib import Path
 
-RATE = 16000
-FRAME = 320                     # samples per 20 ms frame
+RATE = 24000
+FRAME = 480                     # samples per 20 ms frame
 HANGOVER_FRAMES = 15            # keep sending 300 ms after speech drops below the threshold
 MAX_BUFFERED = 8                # per speaker; older audio is dropped to keep latency low
 PRIME_FRAMES = 2                # buffer this many frames before playing a new burst

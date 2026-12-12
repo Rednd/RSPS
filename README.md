@@ -255,7 +255,7 @@ Proximity voice chat built into the launcher. It doesn't use Roblox's voice chat
 **How it works:**
 - **Path:** each player's launcher sends mic audio over its existing RSPS connection (tunnel, P2P or relay), and the host forwards it to the other players. Direct mode has no voice, because it bypasses RSPS.
 - **Proximity:** the RSPS Studio plugin reports where each character is, and the host turns each speaker down with distance. Voice is at full volume within 15 studs and silent at 80 studs (`voice_range`). Without the plugin, everyone hears everyone at full volume.
-- **Bandwidth:** about 70 kbit/s per person talking, and nothing while silent. The audio is 16 kHz mono, using a simple built-in codec.
+- **Bandwidth:** about 110 kbit/s per person talking, and nothing while silent. The audio is 24 kHz mono, using a simple built-in codec.
 - **Echo:** use headphones. There's no echo cancellation, so speakers would feed back into your mic.
 
 **Setup:**
