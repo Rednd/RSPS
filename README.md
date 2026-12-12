@@ -105,6 +105,17 @@ Use `$remote_addr`, not the usual `$proxy_add_x_forwarded_for`. The master trust
 
 </details>
 
+**Hosting on the master's own network:** if you also host games from the network the master runs on, the master only sees your LAN address. Outside players would get that address, so P2P can't reach you and joins fall back to relay. Tell the master its public IP:
+
+```sh
+deploy/master-start.sh -- --public-ip 172.124.186.95       # or: python rsps.py master --public-ip ...
+```
+
+- **Who gets which address:** outside players get the public IP for hosts on the master's network. Players on that network still get the LAN address, which matters if your router has no NAT loopback. It also works the other way round: a player on the master's network joining an outside host is introduced by the public IP.
+- **Hostname instead of an IP:** `--public-ip` also takes a hostname, re-resolved every 5 minutes, which helps if your IP changes. The hostname must resolve to the *public* IP on the master's machine. A LAN DNS or hosts-file override (like `rbx.rednd.xyz → 192.168.x.x`) defeats it, and the master warns about this in its log.
+- **Behind nginx:** combine it with `--trust-proxy`, for example `-- --trust-proxy --public-ip 172.124.186.95`.
+- **P2P from outside:** this also relies on your router keeping the host's UDP port when it goes out to the internet, which most home routers do. If P2P still fails, relay takes over.
+
 **2. Point launchers at it.** The default master is `https://rbx.rednd.xyz`, and the default display name is `Noob`. To use another master:
 
 ```sh

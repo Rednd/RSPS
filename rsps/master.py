@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
 import json
 import logging
 import secrets
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +33,15 @@ MAX_SERVERS = 2000
 MAX_SERVERS_PER_IP = 10
 MAX_SESSIONS = 5000
 RELAY_SESSION_IDLE = 120.0
+PUBLIC_IP_REFRESH = 300.0
+
+
+def is_lan(ip) -> bool:
+    """True for addresses that aren't reachable from the internet (LAN, loopback, CGNAT, ...)."""
+    try:
+        return not ipaddress.ip_address(str(ip).split("%")[0]).is_global
+    except ValueError:
+        return False
 
 
 def _clip(value, n, default=""):
@@ -48,8 +59,14 @@ def _int(value, lo, hi, default):
 
 
 class MasterState:
-    def __init__(self, relay_enabled=True, public_udp_port=None, udp_port=P.MASTER_UDP_PORT):
+    def __init__(self, relay_enabled=True, public_udp_port=None, udp_port=P.MASTER_UDP_PORT, public_ip=None):
         self.lock = threading.Lock()
+        # The master's own public address (IP or hostname). Hosts on the master's LAN are
+        # only seen by their LAN address; outside players get this address for them instead.
+        self.public_ip_spec = public_ip or None
+        self.public_ip = None
+        self._public_ip_at = 0.0
+        self.refresh_public_ip()
         self.servers: dict[str, dict] = {}
         self.sessions: dict[bytes, dict] = {}
         self.relay_enabled = relay_enabled
@@ -127,8 +144,32 @@ class MasterState:
         log.info("unregistered %s", sid)
         return 200, {"ok": True}
 
-    @staticmethod
-    def public_view(srv: dict) -> dict:
+    def refresh_public_ip(self, force=False):
+        if not self.public_ip_spec or (not force and time.time() - self._public_ip_at < PUBLIC_IP_REFRESH):
+            return
+        self._public_ip_at = time.time()
+        try:
+            ip = socket.getaddrinfo(self.public_ip_spec, None, socket.AF_INET)[0][4][0]
+        except OSError as e:
+            log.warning("can't resolve --public-ip %s: %s", self.public_ip_spec, e)
+            return
+        if is_lan(ip):
+            log.warning("--public-ip %s resolves to %s, which isn't a public internet address "
+                        "(a LAN DNS or hosts-file entry?); give the public IP itself instead",
+                        self.public_ip_spec, ip)
+            return
+        if ip != self.public_ip:
+            log.info("public address for LAN hosts and players: %s", ip)
+        self.public_ip = ip
+
+    def outside_view(self, ip: str, viewer_ip: str | None) -> str:
+        """How `ip` should be shown to `viewer_ip`: a LAN address seen by an outsider becomes
+        the master's public address, since they share the master's network and public IP."""
+        if self.public_ip and viewer_ip and is_lan(ip) and not is_lan(viewer_ip):
+            return self.public_ip
+        return ip
+
+    def public_view(self, srv: dict, viewer_ip: str | None = None) -> dict:
         return {
             "id": srv["id"],
             "name": srv["name"],
@@ -139,7 +180,7 @@ class MasterState:
             "max_players": srv["max_players"],
             "password": srv["password"],
             "modes": srv["modes"],
-            "address": srv["advertise_ip"] or srv["public_ip"],
+            "address": srv["advertise_ip"] or self.outside_view(srv["public_ip"], viewer_ip),
             "studio_port": srv["studio_port"],
             "tunnel_port": srv["tunnel_port"],
             "p2p_ready": srv["udp_ep"] is not None,
@@ -147,16 +188,17 @@ class MasterState:
             "uptime": int(time.time() - srv["created"]),
         }
 
-    def list_servers(self) -> list[dict]:
+    def list_servers(self, viewer_ip: str | None = None) -> list[dict]:
         with self.lock:
-            return [self.public_view(s) for s in self.servers.values()]
+            return [self.public_view(s, viewer_ip) for s in self.servers.values()]
 
-    def get_server(self, sid):
+    def get_server(self, sid, viewer_ip: str | None = None):
         with self.lock:
             srv = self.servers.get(sid)
-            return self.public_view(srv) if srv else None
+            return self.public_view(srv, viewer_ip) if srv else None
 
     def cleanup(self):
+        self.refresh_public_ip()
         now = time.time()
         with self.lock:
             for sid in [k for k, s in self.servers.items() if now - s["last_seen"] > P.SERVER_TTL]:
@@ -208,11 +250,11 @@ class _Handler(BaseHTTPRequestHandler):
                                     "relay": self.state.relay_enabled,
                                     "udp_port": self.state.udp_port})
         if path == "/api/servers":
-            return self._send(200, {"servers": self.state.list_servers(),
+            return self._send(200, {"servers": self.state.list_servers(self.client_ip()),
                                     "udp_port": self.state.udp_port,
                                     "relay": self.state.relay_enabled})
         if path.startswith("/api/servers/"):
-            srv = self.state.get_server(path.split("/")[3])
+            srv = self.state.get_server(path.split("/")[3], self.client_ip())
             return self._send(200, srv) if srv else self._send(404, {"error": "not found"})
         if path == "":
             return self._send(200, self._html().encode(), "text/html; charset=utf-8")
@@ -312,10 +354,14 @@ class MasterUDP(asyncio.DatagramProtocol):
                 }
                 host_ep, host_local = srv["udp_ep"], srv["local_eps"]
             client_local = [list(e) for e in (P.to_ep(x) for x in msg.get("local", [])[:8]) if e]
+            # A peer on the master's LAN is only known by its LAN address; an outside peer
+            # needs the shared public address instead (its LAN address stays in "local").
+            client_seen = [st.outside_view(addr[0], host_ep[0]), addr[1]]
+            host_seen = [st.outside_view(host_ep[0], addr[0]), host_ep[1]]
             self.send({"t": "incoming", "session": session.hex(), "mode": mode,
-                       "peer": list(addr), "local": client_local}, host_ep)
+                       "peer": client_seen, "local": client_local}, host_ep)
             self.send({"t": "peer", "session": session.hex(), "mode": mode,
-                       "peer": list(host_ep), "local": [list(e) for e in host_local]}, addr)
+                       "peer": host_seen, "local": [list(e) for e in host_local]}, addr)
             return
 
     def handle_relay(self, data, addr):
@@ -339,8 +385,9 @@ class MasterUDP(asyncio.DatagramProtocol):
 
 
 async def run_master(bind="0.0.0.0", http_port=P.MASTER_HTTP_PORT, udp_port=P.MASTER_UDP_PORT,
-                     relay=True, trust_proxy=False, public_udp_port=None):
-    state = MasterState(relay_enabled=relay, public_udp_port=public_udp_port, udp_port=udp_port)
+                     relay=True, trust_proxy=False, public_udp_port=None, public_ip=None):
+    state = MasterState(relay_enabled=relay, public_udp_port=public_udp_port, udp_port=udp_port,
+                        public_ip=public_ip)
     handler = type("Handler", (_Handler,), {"state": state, "trust_proxy": trust_proxy})
     httpd = ThreadingHTTPServer((bind, http_port), handler)
     httpd.daemon_threads = True
