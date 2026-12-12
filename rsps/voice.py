@@ -220,10 +220,9 @@ class VoiceControl:
     """Settings shared between the GUI/CLI and a running VoiceEngine (thread-safe enough:
     plain attribute reads/writes)."""
 
-    def __init__(self, muted=False, threshold=400.0, volume=1.0):
+    def __init__(self, muted=False, threshold=400.0):
         self.muted = muted
         self.threshold = threshold      # mic level (RMS of 16-bit samples) that counts as speech
-        self.volume = volume
         self.engine: VoiceEngine | None = None
 
     def status(self) -> str:
@@ -249,17 +248,14 @@ class _Speaker:
 
 
 class VoiceEngine:
-    def __init__(self, send, control: VoiceControl, log=print, input_device=None, output_device=None):
+    def __init__(self, send, control: VoiceControl, log=print):
         self.send = send                # callable(bytes); must be safe to call from an audio thread
         self.control = control
         self.log = log
-        self.input_device = input_device
-        self.output_device = output_device
         self.speakers: dict[int, _Speaker] = {}
         self.lock = threading.Lock()
         self.running = False
         self.sending = False
-        self.level = 0.0
         self._seq = 0
         self._state = [0, 0]
         self._hang = 0
@@ -269,9 +265,9 @@ class VoiceEngine:
         sd = load_sounddevice()
         try:
             inp = sd.RawInputStream(samplerate=RATE, blocksize=FRAME, channels=1, dtype="int16",
-                                    device=self.input_device, callback=self._on_input)
+                                    callback=self._on_input)
             out = sd.RawOutputStream(samplerate=RATE, blocksize=FRAME, channels=1, dtype="int16",
-                                     device=self.output_device, callback=self._on_output)
+                                     callback=self._on_output)
         except Exception as e:
             raise VoiceUnavailable(f"couldn't open the microphone/speakers at {RATE} Hz: {e}") from None
         self._streams = [inp, out]
@@ -295,13 +291,12 @@ class VoiceEngine:
 
     # audio threads -------------------------------------------------------------
     def _on_input(self, indata, frames, _time, _status):
-        samples = array.array("h", bytes(indata))
-        self.level = rms(samples)
         if self.control.muted:
             self._hang = 0
             self.sending = False
             return
-        if self.level >= self.control.threshold:
+        samples = array.array("h", bytes(indata))
+        if rms(samples) >= self.control.threshold:
             self._hang = HANGOVER_FRAMES
         elif self._hang > 0:
             self._hang -= 1
@@ -316,7 +311,6 @@ class VoiceEngine:
 
     def _on_output(self, outdata, frames, _time, _status):
         mix = [0] * frames
-        vol = self.control.volume
         with self.lock:
             for sp in self.speakers.values():
                 if not sp.primed:
@@ -328,7 +322,7 @@ class VoiceEngine:
                     sp.primed = False
                     continue
                 samples = sp.buf.popleft()
-                g = sp.gain * vol
+                g = sp.gain
                 if g <= 0:
                     continue
                 for i in range(min(frames, len(samples))):

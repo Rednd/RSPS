@@ -161,7 +161,7 @@ class App:
 
         # voice chat (experimental)
         from .voice import VoiceControl
-        self.voice_ctl = VoiceControl(threshold=float(self.cfg["voice_threshold"]))
+        self.voice_ctl = VoiceControl()   # threshold and mute are applied when joining
         vrow = ttk.Frame(f)
         vrow.pack(fill="x", pady=(6, 0))
         self.voice_on = tk.BooleanVar(value=bool(self.cfg["voice_chat"]))

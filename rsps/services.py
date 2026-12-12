@@ -195,8 +195,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             info = {"name": opts.name, "description": opts.description, "place": place_name,
                     "host_name": cfg["player_name"], "max_players": opts.max_players,
                     "password": bool(opts.password), "modes": modes, "studio_port": opts.studio_port,
-                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__,
-                    "voice": opts.voice}
+                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__}
             r = await asyncio.to_thread(api.register, info)
             master_ep = await asyncio.to_thread(resolve_udp, api.host, int(r["udp_port"]))
             tunnel.set_master(master_ep, r["id"], r["secret"])
