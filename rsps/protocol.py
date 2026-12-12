@@ -42,7 +42,8 @@ T_REJECT = b"X"
 T_DATA = b"D"
 T_KEEPALIVE = b"K"
 T_PUNCH = b"P"
-PEER_TYPES = {T_HELLO, T_ACCEPT, T_REJECT, T_DATA, T_KEEPALIVE, T_PUNCH}
+T_VOICE = b"V"   # voice chat audio (rsps/voice.py)
+PEER_TYPES = {T_HELLO, T_ACCEPT, T_REJECT, T_DATA, T_KEEPALIVE, T_PUNCH, T_VOICE}
 
 HOST_HELLO_INTERVAL = 10.0     # host -> master UDP registration refresh
 HEARTBEAT_INTERVAL = 15.0      # host -> master HTTP heartbeat

@@ -50,6 +50,10 @@ DEFAULTS = {
     "client_local_port": P.CLIENT_LOCAL_PORT,
     "lan_port": P.LAN_PORT,
     "companion_port": 53643,   # TCP, 127.0.0.1 only: host API for the RSPS Studio plugin
+    # voice chat (experimental, rsps/voice.py)
+    "voice_chat": True,        # join voice chat when the host has it on
+    "voice_threshold": 400,    # mic level that counts as speech (higher = less sensitive)
+    "voice_range": 80,         # host: studs at which voice fades out completely
 }
 
 
@@ -107,6 +111,12 @@ def parse_value(key: str, raw: str):
     default = DEFAULTS[key]
     if raw.lower() in ("null", "none", ""):
         return None if default is None or isinstance(default, list) else default
+    if isinstance(default, bool):
+        if raw.lower() in ("1", "true", "yes", "on"):
+            return True
+        if raw.lower() in ("0", "false", "no", "off"):
+            return False
+        raise ValueError(f"{key} must be true or false")
     if isinstance(default, int):
         return int(raw)
     if isinstance(default, list) or key == "studio_command":

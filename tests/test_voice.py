@@ -1,0 +1,164 @@
+"""Voice chat: codec, packet format, proximity volume and host forwarding (no audio devices).
+
+    python -m unittest tests.test_voice -v
+"""
+
+import array
+import asyncio
+import math
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from rsps import voice as V  # noqa: E402
+from rsps.tunnel import ClientTunnel, HostTunnel  # noqa: E402
+
+BASE = 46000 + (os.getpid() % 400) * 10
+STUDIO, TUNNEL = BASE, BASE + 1
+
+
+class Codec(unittest.TestCase):
+    def test_roundtrip_quality(self):
+        tone = array.array("h", (int(8000 * math.sin(2 * math.pi * 440 * i / V.RATE)) for i in range(V.FRAME * 5)))
+        state = [0, 0]
+        decoded = array.array("h")
+        for n in range(5):
+            frame = tone[n * V.FRAME:(n + 1) * V.FRAME]
+            seq, samples = V.decode_frame(V.encode_frame(n, frame, state))
+            self.assertEqual(seq, n)
+            decoded.extend(samples)
+        # skip the first frame while the ADPCM step size adapts
+        sig = sum(s * s for s in tone[V.FRAME:])
+        err = sum((a - b) ** 2 for a, b in zip(tone[V.FRAME:], decoded[V.FRAME:]))
+        self.assertGreater(10 * math.log10(sig / err), 20)
+
+    def test_packet_size(self):
+        pkt = V.encode_frame(1, array.array("h", [0] * V.FRAME), [0, 0])
+        self.assertEqual(len(pkt), V.CLIENT_HEADER.size + V.FRAME // 2)
+
+    def test_bad_packets_ignored(self):
+        self.assertIsNone(V.decode_frame(b""))
+        self.assertIsNone(V.decode_frame(V.CLIENT_HEADER.pack(1, 0, 200) + b"\0" * 10))
+        self.assertIsNone(V.parse_forward(b"\0\1"))
+        self.assertIsNone(V.parse_forward(V.FORWARD_HEADER.pack(1, 255, 40) + b"short"))
+
+    def test_forward_roundtrip(self):
+        sid, gain, name, payload = V.parse_forward(V.forward_packet(7, 0.5, "Alice", b"xyz"))
+        self.assertEqual((sid, name, payload), (7, "Alice", b"xyz"))
+        self.assertAlmostEqual(gain, 0.5, delta=0.01)
+
+    def test_proximity(self):
+        self.assertEqual(V.proximity_gain(None, 15, 80), 1.0)
+        self.assertEqual(V.proximity_gain(10, 15, 80), 1.0)
+        self.assertEqual(V.proximity_gain(80, 15, 80), 0.0)
+        mid = V.proximity_gain(47.5, 15, 80)
+        self.assertTrue(0 < mid < 1)
+        self.assertGreater(V.proximity_gain(30, 15, 80), V.proximity_gain(60, 15, 80))
+
+
+class Echo(asyncio.DatagramProtocol):
+    def connection_made(self, t):
+        self.t = t
+
+    def datagram_received(self, data, addr):
+        self.t.sendto(data, addr)
+
+
+class Forwarding(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        loop = asyncio.get_running_loop()
+        self.echo, _ = await loop.create_datagram_endpoint(Echo, local_addr=("127.0.0.1", STUDIO))
+        self.host = HostTunnel(STUDIO, TUNNEL, log=lambda m: None, voice=True, voice_near=15, voice_range=80)
+        await self.host.start("127.0.0.1")
+        self.clients = []
+
+    async def asyncTearDown(self):
+        for c in self.clients:
+            c.close()
+        self.host.close()
+        self.echo.close()
+
+    async def client(self, name, port, voice=True):
+        c = ClientTunnel(port, name=name, log=lambda m: None, voice=voice)
+        c.got = asyncio.Queue()
+        c.on_voice = c.got.put_nowait
+        await c.open()
+        await c.connect_direct("127.0.0.1", TUNNEL)
+        self.clients.append(c)
+        return c
+
+    async def expect(self, c, timeout=1.0):
+        try:
+            return V.parse_forward(await asyncio.wait_for(c.got.get(), timeout))
+        except asyncio.TimeoutError:
+            return None
+
+    async def test_forwarding_and_proximity(self):
+        alice = await self.client("Alice", BASE + 2)
+        bob = await self.client("Bob", BASE + 3)
+        carol = await self.client("Carol", BASE + 4, voice=False)
+        self.assertTrue(alice.host_voice)
+        pkt = V.encode_frame(1, array.array("h", [1000] * V.FRAME), [0, 0])
+
+        # no positions yet: everyone with voice hears everyone, at full volume
+        alice.send_voice(pkt)
+        sid, gain, name, payload = await self.expect(bob)
+        self.assertEqual((name, payload, gain), ("Alice", pkt, 1.0))
+        self.assertIsNone(await self.expect(alice, 0.3))   # not echoed to the speaker
+        self.assertIsNone(await self.expect(carol, 0.3))   # voice off: nothing sent
+
+        # mid range: quieter
+        self.host.update_positions({alice.session.hex(): [0, 0, 0], bob.session.hex(): [50, 0, 0]})
+        alice.send_voice(pkt)
+        _, gain, _, _ = await self.expect(bob)
+        self.assertTrue(0 < gain < 1)
+
+        # out of range: not sent at all
+        self.host.update_positions({bob.session.hex(): [500, 0, 0]})
+        alice.send_voice(pkt)
+        self.assertIsNone(await self.expect(bob, 0.3))
+
+    async def test_host_voice_off(self):
+        self.host.voice = False
+        alice = await self.client("Alice", BASE + 5)
+        bob = await self.client("Bob", BASE + 6)
+        self.assertFalse(alice.host_voice)
+        alice.send_voice(V.encode_frame(1, array.array("h", [0] * V.FRAME), [0, 0]))
+        self.assertIsNone(await self.expect(bob, 0.3))
+
+
+class Engine(unittest.TestCase):
+    """VoiceEngine's send/receive logic, driven without sound devices."""
+
+    def test_vad_mute_and_mixing(self):
+        sent = []
+        ctl = V.VoiceControl(threshold=400)
+        e = V.VoiceEngine(sent.append, ctl, log=lambda m: None)
+        loud = array.array("h", [3000, -3000] * (V.FRAME // 2)).tobytes()
+        quiet = bytes(2 * V.FRAME)
+        e._on_input(quiet, V.FRAME, None, None)
+        self.assertEqual(sent, [])
+        e._on_input(loud, V.FRAME, None, None)
+        self.assertEqual(len(sent), 1)
+        for _ in range(V.HANGOVER_FRAMES + 2):     # keeps sending briefly after speech stops
+            e._on_input(quiet, V.FRAME, None, None)
+        self.assertEqual(len(sent), V.HANGOVER_FRAMES)
+        ctl.muted = True
+        e._on_input(loud, V.FRAME, None, None)
+        self.assertEqual(len(sent), V.HANGOVER_FRAMES)
+
+        # two received frames prime playback; output is the decoded audio at half volume
+        for n in range(2):
+            e.receive(V.forward_packet(3, 0.5, "Bob", sent[n]))
+        self.assertEqual(e.talking(), ["Bob"])
+        out = bytearray(2 * V.FRAME)
+        e._on_output(memoryview(out), V.FRAME, None, None)
+        mixed = array.array("h", bytes(out))
+        self.assertGreater(max(abs(s) for s in mixed), 500)
+        self.assertLess(max(abs(s) for s in mixed), 3000)
+
+
+if __name__ == "__main__":
+    unittest.main()

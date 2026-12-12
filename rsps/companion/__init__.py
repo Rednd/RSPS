@@ -152,12 +152,20 @@ class CompanionAPI:
         url = urlparse(target)
         if url.path == "/rsps/hello":
             return 200, {"rsps": 1, "studio_port": self.studio_port, "companion": self.companion,
-                         "debug": self.debug}
+                         "debug": self.debug, "voice": bool(getattr(self.tunnel, "voice", False))}
         if url.path == "/rsps/claim":
             player = parse_qs(url.query).get("player", ["?"])[0][:32]
             name, token = self.tunnel.claim() or (None, None)
             self.log(f"{player} is {name}" if name else f"{player} joined without an RSPS name (use /nick)")
             return 200, {"name": name, "token": token}
+        if url.path == "/rsps/positions" and method == "POST":
+            try:
+                ev = json.loads(body or b"{}")
+            except ValueError:
+                ev = {}
+            if isinstance(ev.get("p"), dict):
+                self.tunnel.update_positions(ev["p"])
+            return 200, {"ok": True}
         if url.path == "/rsps/departed":
             return 200, {"tokens": self.tunnel.take_departed()}
         if url.path == "/rsps/log" and method == "POST":

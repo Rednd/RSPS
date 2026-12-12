@@ -150,6 +150,32 @@ task.spawn(function()
 	end
 end)
 
+-- Voice chat: report where each RSPS player's character is, so the host can make
+-- voice quieter with distance.
+if hello.voice == true then
+	task.spawn(function()
+		while true do
+			task.wait(0.25)
+			local positions = {}
+			local any = false
+			for _, p in Players:GetPlayers() do
+				local token = p:GetAttribute("RSPSToken")
+				local character = p.Character
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				if token and root and root:IsA("BasePart") then
+					local pos = root.Position
+					positions[token] = { math.floor(pos.X * 10) / 10, math.floor(pos.Y * 10) / 10,
+						math.floor(pos.Z * 10) / 10 }
+					any = true
+				end
+			end
+			if any then
+				request("POST", "/positions", { p = positions })
+			end
+		end
+	end)
+end
+
 Players.PlayerAdded:Connect(claimName)
 for _, p in Players:GetPlayers() do
 	task.spawn(claimName, p)

@@ -60,11 +60,18 @@ def cmd_host(a, cfg):
         use_master=not a.no_master, master_url=a.master or cfg["master_url"], use_lan=not a.no_lan,
         allow_p2p=not a.no_p2p, allow_relay=not a.no_relay, port_forwarded=a.port_forwarded,
         advertise_ip=a.advertise_ip or "", motd=a.motd or "", companion=not a.no_companion,
-        studio_output=a.studio_output)
+        studio_output=a.studio_output, voice=not a.no_voice,
+        voice_range=a.voice_range if a.voice_range is not None else float(cfg["voice_range"]))
     try:
         _run(lambda stop: run_host(opts, cfg, _log, stop))
     except (studio.StudioNotFound, FileNotFoundError, OSError, RuntimeError) as e:
         sys.exit(f"error: {e}")
+
+
+def cmd_voice_setup(a, cfg):
+    from . import voice
+    if not voice.install_deps(_log):
+        sys.exit(1)
 
 
 def cmd_list(a, cfg):
@@ -106,8 +113,12 @@ def cmd_join(a, cfg):
     if target.name:
         _log(f"joining {target.name!r} ({target.address})")
     try:
+        voice_control = None
+        if cfg["voice_chat"] and not a.no_voice:
+            from .voice import VoiceControl
+            voice_control = VoiceControl(muted=a.mute, threshold=float(cfg["voice_threshold"]))
         _run(lambda stop: run_join(target, cfg, mode, a.password or "", _log, not a.no_studio,
-                                   a.master, stop, a.local_port, a.as_name))
+                                   a.master, stop, a.local_port, a.as_name, voice_control))
     except (TunnelError, MasterError, studio.StudioNotFound) as e:
         sys.exit(f"error: {e}")
 
@@ -218,6 +229,8 @@ def build_parser():
                    help="don't use the RSPS Studio plugin (chat relay + player names)")
     h.add_argument("--studio-output", action="store_true",
                    help="show the Studio server's and players' Output (prints, errors) in this log")
+    h.add_argument("--no-voice", action="store_true", help="turn off voice chat for this server")
+    h.add_argument("--voice-range", type=float, help="studs at which voice fades out (default from config)")
     h.set_defaults(fn=cmd_host)
 
     l = sub.add_parser("list", help="list servers from the master and the LAN")
@@ -237,7 +250,12 @@ def build_parser():
     j.add_argument("--local-port", type=int, help="local UDP port Studio connects to")
     j.add_argument("--no-studio", action="store_true", help="only run the tunnel")
     j.add_argument("--as", dest="as_name", metavar="NAME", help="display name for this join (default from config)")
+    j.add_argument("--no-voice", action="store_true", help="don't join voice chat")
+    j.add_argument("--mute", action="store_true", help="join voice chat with your mic muted")
     j.set_defaults(fn=cmd_join)
+
+    vs = sub.add_parser("voice-setup", help="install the audio package voice chat needs (into ./vendor)")
+    vs.set_defaults(fn=cmd_voice_setup)
 
     d = sub.add_parser("detect", help="show which Studio install will be used")
     d.set_defaults(fn=cmd_detect)

@@ -209,6 +209,25 @@ Studio's local servers don't deliver chat: messages reach the server but never a
 
 **Debugging:** `rsps host --studio-output` mirrors the Output (prints, warnings, script errors) of the Studio server and every player into the host log.
 
+## Voice chat (experimental)
+
+Proximity voice chat built into the launcher. It doesn't use Roblox's voice chat: that only works in published games on Roblox's servers.
+
+**How it works:**
+- **Path:** each player's launcher sends mic audio over its existing RSPS connection (tunnel, P2P or relay), and the host forwards it to the other players. Direct mode has no voice, because it bypasses RSPS.
+- **Proximity:** the RSPS Studio plugin reports where each character is, and the host turns each speaker down with distance. Voice is at full volume within 15 studs and silent at 80 studs (`voice_range`). Without the plugin, everyone hears everyone at full volume.
+- **Bandwidth:** about 70 kbit/s per person talking, and nothing while silent. The audio is 16 kHz mono, using a simple built-in codec.
+- **Echo:** use headphones. There's no echo cancellation, so speakers would feed back into your mic.
+
+**Setup:**
+- **Each player installs the audio package once:** `rsps voice-setup`, or the GUI's *Install voice* button. It installs `sounddevice` into this project's `vendor/` folder, not system-wide. On Linux you also need your distro's PortAudio (`sudo apt install libportaudio2`, `sudo pacman -S portaudio`, …).
+- **Hosts:** voice is on by default. Turn it off with `rsps host --no-voice`, or untick *Proximity voice chat* in the GUI. Change the range with `--voice-range STUDS`.
+- **Players:** voice is on by default when the host allows it. Use `rsps join --no-voice` or `--mute`, or the GUI's *Voice chat* and *Mute mic* boxes. The status beside them shows who's talking.
+- **Mic sensitivity:** if background noise keeps your mic sending, raise `voice_threshold` (default 400) in Settings or with `rsps config --set voice_threshold=800`.
+- **Relay:** relayed voice needs a master running this version. Older masters drop the voice packets.
+
+**Untested:** voice between two real machines, and Windows and macOS audio.
+
 ## What joiners can see and save
 
 Players join with a full copy of Roblox Studio, not the Roblox player app. Their window keeps Studio's interface (Explorer, Properties, the File menu), and RSPS can't hide it or block saving: Studio has no setting for either, and plugins can't disable built-in panels or menus. Even on real Roblox servers, players can save whatever reaches their computer.

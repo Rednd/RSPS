@@ -107,13 +107,16 @@ class HostOptions:
     motd: str = ""
     companion: bool = True            # RSPS Studio plugin: chat relay + player names
     studio_output: bool = False       # mirror Studio server/client Output into the host log
+    voice: bool = True                # forward players' voice chat (experimental)
+    voice_range: float = 80.0         # studs; voice fades out completely at this distance
 
 
 async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.Event | None = None):
     stop_event = stop_event or asyncio.Event()
     proc = None
     tunnel = HostTunnel(opts.studio_port, opts.tunnel_port, opts.password, max_sessions=max(opts.max_players, 1),
-                        log=log, motd=opts.motd)
+                        log=log, motd=opts.motd, voice=opts.voice,
+                        voice_near=min(15.0, opts.voice_range / 2), voice_range=opts.voice_range)
     tasks: list[asyncio.Task] = []
     reg = None
     api = MasterAPI(opts.master_url or cfg["master_url"]) if opts.use_master else None
@@ -176,7 +179,8 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             info = {"name": opts.name, "description": opts.description, "place": place_name,
                     "host_name": cfg["player_name"], "max_players": opts.max_players,
                     "password": bool(opts.password), "modes": modes, "studio_port": opts.studio_port,
-                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__}
+                    "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__,
+                    "voice": opts.voice}
             r = await asyncio.to_thread(api.register, info)
             master_ep = await asyncio.to_thread(_resolve, api.host, int(r["udp_port"]))
             tunnel.set_master(master_ep, r["id"], r["secret"])
@@ -328,19 +332,23 @@ def plan_modes(target: JoinTarget, requested: str) -> list[str]:
 async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=print,
                    launch_studio=True, master_url: str | None = None,
                    stop_event: asyncio.Event | None = None, local_port: int | None = None,
-                   player_name: str | None = None):
+                   player_name: str | None = None, voice_control=None):
+    """voice_control: a voice.VoiceControl to join voice chat with, or None for no voice."""
     stop_event = stop_event or asyncio.Event()
     modes = plan_modes(target, mode)
     proc = None
     tunnel = None
+    engine = None
     try:
         if modes == ["direct"]:
             server, port = target.address, target.studio_port
             log(f"direct mode: Studio connects straight to {server}:{port} (host must forward UDP {port}); "
                 "your RSPS name and the server password are not used in this mode")
+            if voice_control is not None:
+                log("voice chat needs an RSPS connection; it's off in direct mode")
         else:
             tunnel = ClientTunnel(local_port or cfg["client_local_port"], password,
-                                  player_name or cfg["player_name"], log)
+                                  player_name or cfg["player_name"], log, voice=voice_control is not None)
             await tunnel.open()
             last = None
             for m in modes:
@@ -364,6 +372,8 @@ async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=
             if not tunnel.connected:
                 raise last or TunnelError("could not connect")
             server, port = "127.0.0.1", tunnel.local_port
+            if voice_control is not None:
+                engine = _start_voice(tunnel, voice_control, log)
 
         if launch_studio:
             install = studio.detect(cfg)
@@ -394,6 +404,23 @@ async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=
             except asyncio.TimeoutError:
                 pass
     finally:
+        if engine:
+            engine.stop()
         if tunnel:
             tunnel.close("client left")
         studio.stop(proc)
+
+
+def _start_voice(tunnel, control, log):
+    from . import voice
+    if not tunnel.host_voice:
+        log("voice chat: this host has voice chat turned off")
+        return None
+    engine = voice.VoiceEngine(tunnel.send_voice, control, log)
+    try:
+        engine.start()
+    except voice.VoiceUnavailable as e:
+        log(f"voice chat unavailable: {e}")
+        return None
+    tunnel.on_voice = engine.receive
+    return engine

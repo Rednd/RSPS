@@ -51,11 +51,14 @@ class HostSession:
         self.rx = self.tx = 0
         self.first_data = 0.0      # when Studio traffic first flowed (join order)
         self.name_claimed = False
+        self.voice = False         # this player's launcher wants voice chat
+        self.voice_id = 0
 
 
 class HostTunnel(asyncio.DatagramProtocol):
     def __init__(self, studio_port=P.STUDIO_PORT, tunnel_port=P.TUNNEL_PORT, password="",
-                 max_sessions=32, studio_host="127.0.0.1", log=print, motd=""):
+                 max_sessions=32, studio_host="127.0.0.1", log=print, motd="",
+                 voice=False, voice_near=15.0, voice_range=80.0):
         self.studio_port = studio_port
         self.tunnel_port = tunnel_port
         self.studio_host = studio_host
@@ -68,6 +71,13 @@ class HostTunnel(asyncio.DatagramProtocol):
         # collects them and kicks those players, because a client that is killed
         # (the Leave button) never tells the Studio server it left
         self.departed: list[str] = []
+        # voice chat: the host forwards each player's audio to the others, quieter with
+        # distance when the Studio plugin reports positions (session hex -> (x, y, z, time))
+        self.voice = voice
+        self.voice_near = voice_near
+        self.voice_range = voice_range
+        self.positions: dict[str, tuple] = {}
+        self._next_voice_id = 1
         self.transport = None
         self.master_ep = None
         self.server_id = None
@@ -178,6 +188,7 @@ class HostTunnel(asyncio.DatagramProtocol):
 
     def _close_session(self, s: HostSession, reason: str):
         self.sessions.pop(s.session, None)
+        self.positions.pop(s.session.hex(), None)
         if s.name_claimed:
             self.departed.append(s.session.hex())
             del self.departed[:-100]
@@ -221,9 +232,43 @@ class HostTunnel(asyncio.DatagramProtocol):
         elif ftype == P.T_KEEPALIVE:
             s.reply_addr = addr
             self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
+        elif ftype == P.T_VOICE:
+            if self.voice and s.voice:
+                s.reply_addr = addr
+                self._route_voice(s, payload)
         elif ftype == P.T_REJECT:
             s.reply_addr = None  # don't echo a reject back
             self._close_session(s, "client disconnected")
+
+    # voice
+    def update_positions(self, positions: dict):
+        now = time.time()
+        for token, p in positions.items():
+            try:
+                self.positions[str(token)] = (float(p[0]), float(p[1]), float(p[2]), now)
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+
+    def _distance(self, a: HostSession, b: HostSession):
+        pa, pb = self.positions.get(a.session.hex()), self.positions.get(b.session.hex())
+        now = time.time()
+        if not pa or not pb or now - pa[3] > 3 or now - pb[3] > 3:
+            return None
+        return ((pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2 + (pa[2] - pb[2]) ** 2) ** 0.5
+
+    def _route_voice(self, src: HostSession, payload: bytes):
+        from . import voice as V
+        if len(payload) > 1024:
+            return
+        for dst in self.sessions.values():
+            if dst is src or not dst.authed or not dst.voice or not dst.reply_addr:
+                continue
+            gain = V.proximity_gain(self._distance(src, dst), self.voice_near, self.voice_range)
+            if gain <= 0:
+                continue
+            self.transport.sendto(P.frame(P.T_VOICE, dst.session,
+                                          V.forward_packet(src.voice_id, gain, src.name, payload)),
+                                  dst.reply_addr)
 
     def _on_hello(self, sid, s, payload, addr):
         hello = P.jpayload(payload)
@@ -238,6 +283,10 @@ class HostTunnel(asyncio.DatagramProtocol):
         s.reply_addr = addr
         s.last = time.time()
         s.name = str(hello.get("name") or "")[:32]
+        s.voice = bool(hello.get("voice"))
+        if not s.voice_id:
+            s.voice_id = self._next_voice_id
+            self._next_voice_id = self._next_voice_id % 65535 + 1
         if s.upstream is not None:
             self._send_accept(s)
         elif not s.opening:
@@ -264,8 +313,8 @@ class HostTunnel(asyncio.DatagramProtocol):
         self._send_accept(s)
 
     def _send_accept(self, s):
-        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, {"motd": self.motd,
-                                                               "version": __version__}), s.reply_addr)
+        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, {"motd": self.motd, "version": __version__,
+                                                               "voice": self.voice}), s.reply_addr)
 
 
 # --------------------------------------------------------------------------- client
@@ -275,8 +324,12 @@ class TunnelError(Exception):
 
 
 class ClientTunnel:
-    def __init__(self, local_port=P.CLIENT_LOCAL_PORT, password="", name="", log=print):
+    def __init__(self, local_port=P.CLIENT_LOCAL_PORT, password="", name="", log=print, voice=False):
         self.local_port = local_port
+        self.voice = voice              # ask the host to forward voice chat to us
+        self.host_voice = False         # host has voice chat on (from its accept)
+        self.on_voice = None            # callable(bytes) for voice packets from the host
+        self._loop = None
         self.password = password or ""
         self.name = name
         self.log = log
@@ -298,6 +351,7 @@ class ClientTunnel:
 
     async def open(self):
         loop = asyncio.get_running_loop()
+        self._loop = loop
         self.remote, _ = await loop.create_datagram_endpoint(lambda: _Proto(self._on_remote),
                                                              local_addr=("0.0.0.0", 0))
         try:
@@ -386,7 +440,8 @@ class ClientTunnel:
         loop = asyncio.get_running_loop()
         self._accept_fut = loop.create_future()
         auth = P.auth_token(self.password, self.session) if self.password else ""
-        hello = P.jframe(P.T_HELLO, self.session, {"auth": auth, "name": self.name, "version": __version__})
+        hello = P.jframe(P.T_HELLO, self.session, {"auth": auth, "name": self.name, "version": __version__,
+                                                    "voice": self.voice})
         end = loop.time() + timeout
         while not self._accept_fut.done() and loop.time() < end:
             for ep in targets:
@@ -432,7 +487,9 @@ class ClientTunnel:
         ftype, _, payload = f
         if ftype == P.T_ACCEPT:
             if self._accept_fut and not self._accept_fut.done():
-                motd = P.jpayload(payload).get("motd")
+                acc = P.jpayload(payload)
+                self.host_voice = bool(acc.get("voice"))
+                motd = acc.get("motd")
                 if motd:
                     self.log(f"host says: {motd}")
                 self._accept_fut.set_result(addr)
@@ -455,6 +512,18 @@ class ClientTunnel:
         if ftype == P.T_DATA and self.studio_addr:
             self.rx += len(payload)
             self.local.sendto(payload, self.studio_addr)
+        elif ftype == P.T_VOICE and self.on_voice:
+            self.on_voice(payload)
+
+    def send_voice(self, payload: bytes):
+        """Send one voice packet to the host. Safe to call from any thread."""
+        if self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(self._send_voice_now, payload)
+
+    def _send_voice_now(self, payload: bytes):
+        if self.connected and self.remote_addr and not self.closed.is_set():
+            self.remote.sendto(P.frame(P.T_VOICE, self.session, payload), self.remote_addr)
 
     def _on_local(self, data, addr):
         self.studio_addr = addr

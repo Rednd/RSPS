@@ -108,6 +108,7 @@ class App:
             self.logtext.see("end")
             self.logtext.configure(state="disabled")
         self._update_buttons()
+        self.voice_status.configure(text=self.voice_ctl.status())
         self.root.after(150, self._drain_log)
 
     def _update_buttons(self):
@@ -115,6 +116,10 @@ class App:
         joined = self.join_job is not None and not self.join_job.done()
         self.host_btn.configure(text="Stop hosting" if hosting else "Start hosting")
         self.join_btn.configure(text="Leave" if joined else "Join")
+
+    def _install_voice(self):
+        from . import voice
+        threading.Thread(target=voice.install_deps, args=(self.log,), daemon=True).start()
 
     def _job_done(self, fut, what):
         exc = fut.exception()
@@ -151,6 +156,21 @@ class App:
         self.join_pw.pack(side="left", padx=4)
         self.join_btn = ttk.Button(bottom, text="Join", command=self.toggle_join)
         self.join_btn.pack(side="right")
+
+        # voice chat (experimental)
+        from .voice import VoiceControl
+        self.voice_ctl = VoiceControl(threshold=float(self.cfg["voice_threshold"]))
+        vrow = ttk.Frame(f)
+        vrow.pack(fill="x", pady=(6, 0))
+        self.voice_on = tk.BooleanVar(value=bool(self.cfg["voice_chat"]))
+        self.voice_mute = tk.BooleanVar(value=False)
+        ttk.Checkbutton(vrow, text="Voice chat (experimental)", variable=self.voice_on).pack(side="left")
+        ttk.Checkbutton(vrow, text="Mute mic", variable=self.voice_mute,
+                        command=lambda: setattr(self.voice_ctl, "muted", self.voice_mute.get())).pack(side="left",
+                                                                                                    padx=8)
+        ttk.Button(vrow, text="Install voice", command=self._install_voice).pack(side="left")
+        self.voice_status = ttk.Label(vrow, text="", foreground="gray")
+        self.voice_status.pack(side="left", padx=8)
 
         manual = ttk.Frame(f)
         manual.pack(fill="x", pady=(6, 0))
@@ -237,8 +257,11 @@ class App:
             return
         self.log(f"joining {target.name or target.address} (mode {mode})")
         self.join_stop = self.runner.event()
+        self.voice_ctl.muted = self.voice_mute.get()
+        self.voice_ctl.threshold = float(self.cfg["voice_threshold"])
         self.join_job = self.runner.submit(run_join(target, self.cfg, mode, pw, self.log,
-                                                    stop_event=self.join_stop))
+                                                    stop_event=self.join_stop,
+                                                    voice_control=self.voice_ctl if self.voice_on.get() else None))
         self.join_job.add_done_callback(lambda f: self._job_done(f, "join"))
 
     # ------------------------------------------------------------------ host tab
@@ -270,7 +293,7 @@ class App:
         opts.grid(row=6, column=0, columnspan=2, sticky="we", pady=8)
         self.hv = {k: tk.BooleanVar(value=v) for k, v in
                    (("master", True), ("lan", True), ("p2p", True), ("relay", True), ("forwarded", False),
-                    ("no_studio", False), ("companion", True))}
+                    ("no_studio", False), ("companion", True), ("voice", True))}
         for i, (k, text) in enumerate((
                 ("master", "Advertise on master server"),
                 ("lan", "Broadcast on LAN"),
@@ -278,7 +301,8 @@ class App:
                 ("relay", "Allow relay through master (fallback)"),
                 ("forwarded", "I port-forwarded the UDP tunnel port"),
                 ("no_studio", "Don't launch Studio (a Studio server is already running)"),
-                ("companion", "Chat + player names (installs the RSPS Studio plugin)"))):
+                ("companion", "Chat + player names (installs the RSPS Studio plugin)"),
+                ("voice", "Proximity voice chat (experimental)"))):
             ttk.Checkbutton(opts, text=text, variable=self.hv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=4)
 
         self.host_btn = ttk.Button(f, text="Start hosting", command=self.toggle_host)
@@ -315,7 +339,8 @@ class App:
             studio_port=self.cfg["studio_port"], tunnel_port=self.cfg["tunnel_port"],
             use_master=self.hv["master"].get(), master_url=self.cfg["master_url"], use_lan=self.hv["lan"].get(),
             allow_p2p=self.hv["p2p"].get(), allow_relay=self.hv["relay"].get(),
-            port_forwarded=self.hv["forwarded"].get(), companion=self.hv["companion"].get())
+            port_forwarded=self.hv["forwarded"].get(), companion=self.hv["companion"].get(),
+            voice=self.hv["voice"].get(), voice_range=float(self.cfg["voice_range"]))
         self.host_stop = self.runner.event()
         self.host_job = self.runner.submit(run_host(opts, self.cfg, self.log, self.host_stop))
         self.host_job.add_done_callback(lambda f: self._job_done(f, "host"))
@@ -337,6 +362,8 @@ class App:
             ("client_local_port", "Client local port"),
             ("lan_port", "LAN discovery port"),
             ("companion_port", "Companion API port (TCP, local)"),
+            ("voice_threshold", "Voice: mic sensitivity (speech level, higher = less sensitive)"),
+            ("voice_range", "Voice: range when hosting (studs)"),
         ]
         for r, (key, label) in enumerate(fields):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
@@ -369,6 +396,7 @@ class App:
             new["server_args"] = C.DEFAULTS["server_args"]
         if not new["client_args"]:
             new["client_args"] = C.DEFAULTS["client_args"]
+        new["voice_chat"] = bool(self.voice_on.get())
         self.cfg = new
         self.log(f"saved {C.save(new)}")
 

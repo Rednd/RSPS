@@ -76,7 +76,7 @@ class API(unittest.IsolatedAsyncioTestCase):
 
     async def test_routes(self):
         self.assertEqual(await self.req("GET", "/rsps/hello"),
-                         (200, {"rsps": 1, "studio_port": 53640, "companion": True, "debug": False}))
+                         (200, {"rsps": 1, "studio_port": 53640, "companion": True, "debug": False, "voice": False}))
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player1"),
                          (200, {"name": "Alice", "token": (b"a" * 8).hex()}))
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player2"), (200, {"name": None, "token": None}))
