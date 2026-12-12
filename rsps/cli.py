@@ -45,7 +45,8 @@ def cmd_master(a, cfg):
                         format="%(asctime)s %(levelname)s %(message)s")
     try:
         asyncio.run(run_master(a.bind, a.http_port, a.udp_port, relay=not a.no_relay,
-                               trust_proxy=a.trust_proxy, public_udp_port=a.public_udp_port))
+                               trust_proxy=a.trust_proxy, public_udp_port=a.public_udp_port,
+                               public_ip=a.public_ip))
     except KeyboardInterrupt:
         pass
 
@@ -203,6 +204,9 @@ def build_parser():
     m.add_argument("--public-udp-port", type=int, help="UDP port clients should use, if NAT/docker remaps it")
     m.add_argument("--no-relay", action="store_true", help="disable the traffic relay fallback")
     m.add_argument("--trust-proxy", action="store_true", help="use X-Forwarded-For (behind a reverse proxy)")
+    m.add_argument("--public-ip", metavar="IP_OR_HOST",
+                   help="this network's public IP (or a hostname resolving to it). Hosts on the master's "
+                        "own LAN are shown to outside players at this address instead of their LAN IP")
     m.add_argument("-v", "--verbose", action="store_true")
     m.set_defaults(fn=cmd_master)
 
