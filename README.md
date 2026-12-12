@@ -103,6 +103,34 @@ Use `$remote_addr`, not the usual `$proxy_add_x_forwarded_for`. The master trust
 
 **Security:** with `--trust-proxy`, only nginx may reach port 8780; otherwise anyone could connect directly and fake their IP. Don't port-forward 8780, and if the master machine has a firewall, allow 8780 only from the nginx machine.
 
+**Players whose network blocks the hostname (alternate HTTPS port):** some ISP or router content filters, such as T-Mobile's Web Guard, read the hostname in each HTTPS connection on port 443 and block names they don't recognise. A new subdomain on a home IP is a typical victim.
+
+- **Symptoms:** the launcher shows `SSL: WRONG_VERSION_NUMBER`, browsers show `ERR_SSL_PROTOCOL_ERROR`, and nothing from the player shows up in nginx's logs. Other players, and the same player's phone on another network, connect fine.
+- **To confirm,** have the player run these:
+  ```
+  curl -vk https://rbx.rednd.xyz/api/health
+  curl -vk --resolve example.com:443:<your-public-ip> https://example.com/api/health
+  ```
+  If the first fails the handshake and the second completes it (your nginx answers, even with an error page), the hostname is being filtered.
+- **Best fix:** the player turns off the filter in their ISP or router settings, or uses a VPN.
+- **If they can't,** serve the master on a second HTTPS port as well. These filters usually inspect only port 443, though it isn't guaranteed.
+  1. Add a listen line to the master's nginx block:
+     ```nginx
+     server {
+         listen 443 ssl;
+         listen 8443 ssl;          # alternate port for filtered players
+         server_name rbx.rednd.xyz;
+         # ... certificate and location lines unchanged ...
+     }
+     ```
+  2. Run `sudo nginx -t && sudo systemctl reload nginx`.
+  3. Forward **TCP 8443** on your router to the nginx machine.
+  4. The affected player sets their master URL with the port:
+     ```sh
+     python rsps.py config --set master_url=https://rbx.rednd.xyz:8443
+     ```
+     Or, in the GUI, under *Settings → Master server URL*. P2P and relay still use UDP 8781 on the same hostname, so nothing else changes.
+
 </details>
 
 **Hosting on the master's own network:** if you also host games from the network the master runs on, the master only sees your LAN address. Outside players would get that address, so P2P can't reach you and joins fall back to relay. Tell the master its public IP:
