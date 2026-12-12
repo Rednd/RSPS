@@ -109,6 +109,8 @@ class App:
             self.logtext.configure(state="disabled")
         self._update_buttons()
         self.voice_status.configure(text=self.voice_ctl.status())
+        if self.voice_ctl.engine and self.voice_mute.get() != bool(self.voice_ctl.muted):
+            self.voice_mute.set(bool(self.voice_ctl.muted))   # changed by the in-game mic button
         self.root.after(150, self._drain_log)
 
     def _update_buttons(self):

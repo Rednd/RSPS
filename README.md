@@ -262,10 +262,11 @@ Proximity voice chat built into the launcher. It doesn't use Roblox's voice chat
 - **Each player installs the audio package once:** `rsps voice-setup`, or the GUI's *Install voice* button. It installs `sounddevice` into this project's `vendor/` folder, not system-wide. On Linux you also need your distro's PortAudio (`sudo apt install libportaudio2`, `sudo pacman -S portaudio`, …).
 - **Hosts:** voice is on by default. Turn it off with `rsps host --no-voice`, or untick *Proximity voice chat* in the GUI. Change the range with `--voice-range STUDS`.
 - **Players:** voice is on by default when the host allows it. Use `rsps join --no-voice` or `--mute`, or the GUI's *Voice chat* and *Mute mic* boxes. The status beside them shows who's talking.
+- **In-game mic button:** players in voice chat get a round mic button in the topbar, beside Roblox's chat button, using Roblox's own mic icons (a red slash when muted). It mutes your own mic and stays in sync with the launcher's *Mute mic* box. It comes from the host's RSPS Studio plugin, so players don't need the plugin themselves. Studio clients can't make web requests, so a click goes through the server: the plugin passes it to the host's launcher, which tells your launcher over the RSPS connection. It takes a moment to change, and both launchers need this version.
 - **Mic sensitivity:** if background noise keeps your mic sending, raise `voice_threshold` (default 400) in Settings or with `rsps config --set voice_threshold=800`.
 - **Relay:** relayed voice needs a master running this version. Older masters drop the voice packets.
 
-**Untested:** voice between two real machines, and Windows and macOS audio.
+**Tested:** voice between Linux and Windows players over the internet. macOS audio is untested.
 
 ## What joiners can see and save
 

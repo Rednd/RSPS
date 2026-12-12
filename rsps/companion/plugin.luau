@@ -135,6 +135,17 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 		local data = request("GET", "/departed")
+		if type(data) == "table" and type(data.voice) == "table" then
+			-- mic state of each player in voice chat, for their on-screen mic button
+			for _, p in Players:GetPlayers() do
+				local t = p:GetAttribute("RSPSToken")
+				local muted = t and data.voice[t]
+				local state = if muted == true then "muted" elseif muted == false then "live" else nil
+				if p:GetAttribute("RSPSVoice") ~= state then
+					p:SetAttribute("RSPSVoice", state)
+				end
+			end
+		end
 		if type(data) == "table" and type(data.tokens) == "table" and #data.tokens > 0 then
 			local gone = {}
 			for _, t in data.tokens do
@@ -150,9 +161,35 @@ task.spawn(function()
 	end
 end)
 
--- Voice chat: report where each RSPS player's character is, so the host can make
--- voice quieter with distance.
+-- Voice chat: an on-screen mic button for each player, and where each RSPS player's
+-- character is, so the host can make voice quieter with distance.
 if hello.voice == true then
+	if not ReplicatedStorage:FindFirstChild("RSPSVoiceMute") then
+		local toggle = Instance.new("RemoteEvent")
+		toggle.Name = "RSPSVoiceMute"
+		toggle.Parent = ReplicatedStorage
+		local lastToggle: { [Player]: number } = {}
+		toggle.OnServerEvent:Connect(function(p)
+			local now = os.clock()
+			if lastToggle[p] and now - lastToggle[p] < 0.25 then
+				return
+			end
+			lastToggle[p] = now
+			local token = p:GetAttribute("RSPSToken")
+			if type(token) ~= "string" then
+				return
+			end
+			local data = request("POST", "/mute", { token = token })
+			if type(data) == "table" and type(data.muted) == "boolean" then
+				p:SetAttribute("RSPSVoice", data.muted and "muted" or "live")
+			end
+		end)
+		Players.PlayerRemoving:Connect(function(p)
+			lastToggle[p] = nil
+		end)
+	end
+	inject("LocalScript", "RSPSVoiceButton", script.VoiceButtonSource.Value,
+		StarterPlayer:WaitForChild("StarterPlayerScripts"))
 	task.spawn(function()
 		while true do
 			task.wait(0.25)

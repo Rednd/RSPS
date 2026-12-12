@@ -120,6 +120,39 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
         alice.send_voice(pkt)
         self.assertIsNone(await self.expect(bob, 0.3))
 
+    async def wait_for(self, cond, timeout=2.0):
+        end = asyncio.get_running_loop().time() + timeout
+        while not cond():
+            if asyncio.get_running_loop().time() > end:
+                self.fail("condition not met in time")
+            await asyncio.sleep(0.05)
+
+    async def test_mute_from_game(self):
+        alice = await self.client("Alice", BASE + 7)
+        carol = await self.client("Carol", BASE + 8, voice=False)
+        alice.voice_control = V.VoiceControl()
+        token = alice.session.hex()
+        session = self.host.sessions[alice.session]
+        # the launcher reports its mic state; the host shows it once the player has a name
+        await self.wait_for(lambda: session.voice_muted is False)
+        self.assertEqual(self.host.voice_states(), {})
+        session.name_claimed = True
+        self.assertEqual(self.host.voice_states(), {token: False})
+
+        # in-game button: the host asks the launcher to mute, and reports it right away
+        self.assertTrue(self.host.toggle_mute(token))
+        self.assertEqual(self.host.voice_states(), {token: True})
+        await self.wait_for(lambda: alice.voice_control.muted and session.mute_request is None)
+        self.assertIs(session.voice_muted, True)
+
+        # unmuting in the launcher shows up on the host
+        alice.voice_control.muted = False
+        await self.wait_for(lambda: session.voice_muted is False)
+
+        # players without voice chat, and unknown players, have no button
+        self.assertIsNone(self.host.toggle_mute(carol.session.hex()))
+        self.assertIsNone(self.host.toggle_mute("00" * 8))
+
     async def test_host_voice_off(self):
         self.host.voice = False
         alice = await self.client("Alice", BASE + 5)

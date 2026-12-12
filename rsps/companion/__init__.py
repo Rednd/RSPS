@@ -5,6 +5,7 @@ players Player1, Player2, ... The companion fixes both:
 
 * rsps/companion/server.luau  - server Script: relays chat, applies names, /nick
 * rsps/companion/client.luau  - LocalScript: hooks the chat bar, displays relayed chat
+* rsps/companion/voice_button.luau - LocalScript: on-screen mic mute button (voice chat)
 * rsps/companion/plugin.luau  - Studio plugin: on RSPS-hosted servers only, injects the
   two scripts at runtime and fetches each player's RSPS display name from the host
 
@@ -49,7 +50,8 @@ def _string_value(name: str, value: str, ref: str) -> str:
 def build_plugin(port: int = COMPANION_PORT) -> str:
     plugin_src = _src("plugin.luau").replace("{{PORT}}", str(int(port)))
     children = (_string_value("ServerSource", _src("server.luau"), "RBX1")
-                + _string_value("ClientSource", _src("client.luau"), "RBX2"))
+                + _string_value("ClientSource", _src("client.luau"), "RBX2")
+                + _string_value("VoiceButtonSource", _src("voice_button.luau"), "RBX3"))
     return ('<roblox version="4">' + _script_item("Script", "RSPSCompanionPlugin", plugin_src, "RBX0", children)
             + "</roblox>\n")
 
@@ -167,7 +169,15 @@ class CompanionAPI:
                 self.tunnel.update_positions(ev["p"])
             return 200, {"ok": True}
         if url.path == "/rsps/departed":
-            return 200, {"tokens": self.tunnel.take_departed()}
+            # polled every second by the plugin; also carries each voice player's mic state
+            return 200, {"tokens": self.tunnel.take_departed(), "voice": self.tunnel.voice_states()}
+        if url.path == "/rsps/mute" and method == "POST":
+            try:
+                ev = json.loads(body or b"{}")
+            except ValueError:
+                ev = {}
+            muted = self.tunnel.toggle_mute(str(ev.get("token", ""))[:64])
+            return 200, {"muted": muted}
         if url.path == "/rsps/log" and method == "POST":
             try:
                 ev = json.loads(body or b"{}")

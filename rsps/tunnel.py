@@ -53,6 +53,8 @@ class HostSession:
         self.name_claimed = False
         self.voice = False         # this player's launcher wants voice chat
         self.voice_id = 0
+        self.voice_muted = None    # mic state the player's launcher reports (None: unknown/old launcher)
+        self.mute_request = None   # (wanted state, give up at) while asking the launcher to (un)mute
 
 
 class HostTunnel(asyncio.DatagramProtocol):
@@ -179,6 +181,8 @@ class HostTunnel(asyncio.DatagramProtocol):
             await asyncio.sleep(0.25)
             now = time.time()
             for s in list(self.sessions.values()):
+                if s.mute_request:
+                    self._push_mute(s, now)
                 if not s.authed and s.punch_until > now:
                     for ep in s.punch_targets:
                         self.transport.sendto(P.frame(P.T_PUNCH, s.session), ep)
@@ -232,6 +236,12 @@ class HostTunnel(asyncio.DatagramProtocol):
         elif ftype == P.T_KEEPALIVE:
             s.reply_addr = addr
             self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
+            if payload and self.voice and s.voice:
+                state = P.jpayload(payload).get("muted")
+                if isinstance(state, bool):
+                    s.voice_muted = state
+                    if s.mute_request and s.mute_request[0] == state:
+                        s.mute_request = None
         elif ftype == P.T_VOICE:
             if self.voice and s.voice:
                 s.reply_addr = addr
@@ -248,6 +258,34 @@ class HostTunnel(asyncio.DatagramProtocol):
                 self.positions[str(token)] = (float(p[0]), float(p[1]), float(p[2]), now)
             except (TypeError, ValueError, IndexError, KeyError):
                 continue
+
+    def voice_states(self) -> dict[str, bool]:
+        """Muted state of each named player in voice chat, by token (session hex).
+        While a mute request is on its way, report the state it asks for."""
+        out = {}
+        for s in self.sessions.values():
+            if s.authed and s.voice and s.name_claimed and s.voice_muted is not None:
+                out[s.session.hex()] = s.mute_request[0] if s.mute_request else s.voice_muted
+        return out
+
+    def toggle_mute(self, token: str):
+        """Ask a player's launcher to flip its mic mute (from the in-game button).
+        Returns the new state, or None if that player isn't in voice chat."""
+        s = next((s for s in self.sessions.values() if s.session.hex() == token), None)
+        if not s or not s.authed or not s.voice or s.voice_muted is None or not self.voice:
+            return None
+        current = s.mute_request[0] if s.mute_request else s.voice_muted
+        s.mute_request = (not current, time.time() + 5)
+        self._push_mute(s, time.time())
+        return not current
+
+    def _push_mute(self, s: HostSession, now: float):
+        # UDP can drop it, so repeat until the launcher reports the new state
+        wanted, until = s.mute_request
+        if now > until:
+            s.mute_request = None
+        elif s.reply_addr and self.transport:
+            self.transport.sendto(P.jframe(P.T_KEEPALIVE, s.session, {"set_mute": wanted}), s.reply_addr)
 
     def _distance(self, a: HostSession, b: HostSession):
         pa, pb = self.positions.get(a.session.hex()), self.positions.get(b.session.hex())
@@ -329,6 +367,8 @@ class ClientTunnel:
         self.voice = voice              # ask the host to forward voice chat to us
         self.host_voice = False         # host has voice chat on (from its accept)
         self.on_voice = None            # callable(bytes) for voice packets from the host
+        self.voice_control = None       # voice.VoiceControl while voice runs; the host can (un)mute it
+        self._reported_mute = None
         self._loop = None
         self.password = password or ""
         self.name = name
@@ -460,10 +500,26 @@ class ClientTunnel:
         self.log(f"connected via {mode} ({addr[0]}:{addr[1]}); Studio should connect to 127.0.0.1:{self.local_port}")
         self._tasks.append(asyncio.create_task(self._keepalive_loop()))
 
-    async def _keepalive_loop(self):
-        while self.connected:
-            await asyncio.sleep(P.KEEPALIVE_INTERVAL)
+    def _send_keepalive(self):
+        # while in voice chat, keepalives carry the mic state so the host can show it in game
+        ctl = self.voice_control
+        if ctl is not None:
+            self._reported_mute = bool(ctl.muted)
+            self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session, {"muted": self._reported_mute}),
+                               self.remote_addr)
+        else:
             self.remote.sendto(P.frame(P.T_KEEPALIVE, self.session), self.remote_addr)
+
+    async def _keepalive_loop(self):
+        next_keepalive = time.time() + P.KEEPALIVE_INTERVAL
+        while self.connected:
+            await asyncio.sleep(0.25)
+            if not self.connected:
+                break
+            ctl = self.voice_control
+            if time.time() >= next_keepalive or (ctl is not None and bool(ctl.muted) != self._reported_mute):
+                next_keepalive = time.time() + P.KEEPALIVE_INTERVAL
+                self._send_keepalive()
             if time.time() - self.last_rx > 30:
                 self.log("lost connection to host (no traffic for 30s)")
                 self.close("timeout")
@@ -514,6 +570,13 @@ class ClientTunnel:
             self.local.sendto(payload, self.studio_addr)
         elif ftype == P.T_VOICE and self.on_voice:
             self.on_voice(payload)
+        elif ftype == P.T_KEEPALIVE and payload and self.voice_control is not None:
+            wanted = P.jpayload(payload).get("set_mute")
+            if isinstance(wanted, bool):
+                if bool(self.voice_control.muted) != wanted:
+                    self.voice_control.muted = wanted
+                    self.log("mic " + ("muted" if wanted else "unmuted") + " from the in-game button")
+                self._send_keepalive()   # confirms the new state to the host
 
     def send_voice(self, payload: bytes):
         """Send one voice packet to the host. Safe to call from any thread."""

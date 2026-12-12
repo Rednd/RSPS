@@ -28,13 +28,14 @@ class Build(unittest.TestCase):
     def test_plugin_xml(self):
         doc = xml.dom.minidom.parseString(companion.build_plugin(12345))
         items = doc.getElementsByTagName("Item")
-        self.assertEqual([i.getAttribute("class") for i in items], ["Script", "StringValue", "StringValue"])
+        self.assertEqual([i.getAttribute("class") for i in items], ["Script", "StringValue", "StringValue", "StringValue"])
         src = doc.getElementsByTagName("ProtectedString")[0].firstChild.data
         self.assertIn("http://127.0.0.1:12345/rsps", src)
         values = {v.parentNode.getElementsByTagName("string")[0].firstChild.data: v.firstChild.data
                   for v in doc.getElementsByTagName("string") if v.getAttribute("name") == "Value"}
         self.assertIn("RSPSCompanion", values["ServerSource"])
         self.assertIn("SendingMessage", values["ClientSource"])
+        self.assertIn("RSPSVoiceMute", values["VoiceButtonSource"])
 
     def test_model_xml(self):
         doc = xml.dom.minidom.parseString(companion.build_model())
@@ -80,10 +81,12 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player1"),
                          (200, {"name": "Alice", "token": (b"a" * 8).hex()}))
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player2"), (200, {"name": None, "token": None}))
-        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [], "voice": {}}))
         self.tunnel._close_session(self.tunnel.sessions[b"a" * 8], "client disconnected")
-        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [(b"a" * 8).hex()]}))
-        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [(b"a" * 8).hex()], "voice": {}}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [], "voice": {}}))
+        # Alice isn't in voice chat, so the mic button does nothing
+        self.assertEqual(await self.req("POST", "/rsps/mute", {"token": (b"a" * 8).hex()}), (200, {"muted": None}))
         await self.req("POST", "/rsps/log", {"name": "Alice", "text": "hello"})
         self.assertIn("chat <Alice> hello", self.logs)
         self.assertEqual((await self.req("GET", "/nope"))[0], 404)

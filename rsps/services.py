@@ -438,4 +438,5 @@ def _start_voice(tunnel, control, log):
         log(f"voice chat unavailable: {e}")
         return None
     tunnel.on_voice = engine.receive
+    tunnel.voice_control = control      # lets the in-game mic button (un)mute us
     return engine
