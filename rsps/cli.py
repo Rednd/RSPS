@@ -121,10 +121,9 @@ def cmd_detect(a, cfg):
     print(inst.describe())
     for n in inst.notes:
         print("  note:", n)
-    print("server command:", " ".join(inst.command + [x.format(port=cfg['studio_port'], place='<place>')
-                                                   for x in cfg["server_args"]]))
-    print("client command:", " ".join(inst.command + [x.format(port=cfg['studio_port'], server='<ip>')
-                                                   for x in cfg["client_args"]]))
+    print("server command:", " ".join(inst.command + studio.fill_args(cfg["server_args"], port=cfg["studio_port"],
+                                                                     place="<place>")))
+    print("client command:", " ".join(studio.build_client_cmd(inst, cfg, "<ip>", cfg["studio_port"])))
 
 
 def cmd_capture(a, cfg):
@@ -161,7 +160,7 @@ def cmd_config(a, cfg):
 def cmd_companion(a, cfg):
     from . import companion
     if a.action == "install":
-        done = companion.install(cfg.get("companion_port", companion.COMPANION_PORT))
+        done = companion.install(cfg["companion_port"])
         if not done:
             sys.exit("no Roblox Studio plugin folder found on this machine")
         for path, changed in done:

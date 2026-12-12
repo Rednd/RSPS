@@ -49,9 +49,9 @@ class Claims(unittest.TestCase):
                       b"a" * 8: session(b"a" * 8, "Alice", 10.0),
                       b"c" * 8: session(b"c" * 8, "Carol", 0.0),          # no Studio traffic yet
                       b"d" * 8: session(b"d" * 8, "Dan", 5.0, authed=False)}
-        self.assertEqual(t.claim_name(), "Alice")
-        self.assertEqual(t.claim_name(), "Bob")
-        self.assertIsNone(t.claim_name())
+        self.assertEqual(t.claim()[0], "Alice")
+        self.assertEqual(t.claim()[0], "Bob")
+        self.assertIsNone(t.claim())
 
 
 class API(unittest.IsolatedAsyncioTestCase):

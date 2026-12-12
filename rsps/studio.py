@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 VINEGAR_FLATPAK = "org.vinegarhq.Vinegar"
+# the flatpak's data folder; the sandbox can always read it, so place files are staged here
+FLATPAK_DATA = Path.home() / ".var" / "app" / VINEGAR_FLATPAK / "data"
 
 
 @dataclass
@@ -73,8 +75,7 @@ def detect(cfg: dict) -> StudioInstall:
     override = cfg.get("studio_command")
     if override:
         style = cfg.get("studio_path_style") or ("wine" if sys.platform.startswith("linux") else "native")
-        staging = (Path.home() / ".var" / "app" / VINEGAR_FLATPAK / "data" / "rsps"
-                   if any(VINEGAR_FLATPAK in c for c in override) else None)
+        staging = FLATPAK_DATA / "rsps" if any(VINEGAR_FLATPAK in c for c in override) else None
         return StudioInstall("custom", list(override), style, staging)
 
     if sys.platform == "win32":
@@ -91,9 +92,7 @@ def detect(cfg: dict) -> StudioInstall:
 
     # Linux: Vinegar
     if _flatpak_has_vinegar():
-        # The flatpak can always read its own data dir, so place files get staged there.
-        staging = Path.home() / ".var" / "app" / VINEGAR_FLATPAK / "data" / "rsps"
-        return StudioInstall("vinegar-flatpak", ["flatpak", "run", VINEGAR_FLATPAK], "wine", staging,
+        return StudioInstall("vinegar-flatpak", ["flatpak", "run", VINEGAR_FLATPAK], "wine", FLATPAK_DATA / "rsps",
                              ["Vinegar forwards arguments straight to RobloxStudioBeta.exe."])
     if shutil.which("vinegar"):
         return StudioInstall("vinegar", ["vinegar", "run"], "wine")
@@ -116,16 +115,16 @@ def to_studio_path(install: StudioInstall, path: str) -> str:
     return str(src)
 
 
-def _fill(template: list[str], **values) -> list[str]:
+def fill_args(template: list[str], **values) -> list[str]:
     return [arg.format(**values) for arg in template]
 
 
 def build_server_cmd(install: StudioInstall, cfg: dict, place: str, port: int) -> list[str]:
-    return install.command + _fill(cfg["server_args"], port=port, place=to_studio_path(install, place))
+    return install.command + fill_args(cfg["server_args"], port=port, place=to_studio_path(install, place))
 
 
 def build_client_cmd(install: StudioInstall, cfg: dict, server: str, port: int) -> list[str]:
-    return install.command + _fill(cfg["client_args"], port=port, server=server)
+    return install.command + fill_args(cfg["client_args"], port=port, server=server)
 
 
 def launch(cmd: list[str], log_file: Path | None = None) -> subprocess.Popen:
@@ -238,10 +237,11 @@ def roblox_data_dirs() -> list[Path]:
         roots = [Path.home() / "Documents" / "Roblox",
                  Path.home() / "Library" / "Application Support" / "Roblox"]
     else:
-        prefixes = Path.home() / ".var" / "app" / VINEGAR_FLATPAK / "data" / "vinegar" / "prefixes"
-        native = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "vinegar" / "prefixes"
-        roots = [Path(p) for base in (prefixes, native)
-                 for p in glob.glob(str(base / "*" / "drive_c" / "users" / "*" / "AppData" / "Local" / "Roblox"))]
+        # Vinegar's Wine prefixes, flatpak and native installs
+        native = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+        roots = [Path(p) for base in (FLATPAK_DATA, native)
+                 for p in glob.glob(str(base / "vinegar" / "prefixes" / "*" / "drive_c" / "users" / "*"
+                                        / "AppData" / "Local" / "Roblox"))]
     return [r for r in roots if r.is_dir()]
 
 
@@ -268,14 +268,9 @@ def stage_server_place(place: str) -> list[Path]:
 
 
 def studio_log_dirs() -> list[Path]:
-    if sys.platform == "win32":
-        return [Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"]
     if sys.platform == "darwin":
         return [Path.home() / "Library" / "Logs" / "Roblox"]
-    prefixes = Path.home() / ".var" / "app" / VINEGAR_FLATPAK / "data" / "vinegar" / "prefixes"
-    native = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "vinegar" / "prefixes"
-    return [Path(p) for base in (prefixes, native)
-            for p in glob.glob(str(base / "*" / "drive_c" / "users" / "*" / "AppData" / "Local" / "Roblox" / "logs"))]
+    return [d / "logs" for d in roblox_data_dirs()]
 
 
 def studio_log_summary(since: float) -> list[str]:

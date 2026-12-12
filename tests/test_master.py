@@ -3,7 +3,6 @@
     python -m unittest tests.test_master -v
 """
 
-import json
 import os
 import sys
 import unittest

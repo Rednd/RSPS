@@ -13,7 +13,7 @@ from . import protocol as P
 BEACON_INTERVAL = 3.0
 
 
-async def broadcast_loop(info: dict, port: int = P.LAN_PORT, log=print):
+async def broadcast_loop(info: dict, port: int = P.LAN_PORT):
     """Periodically broadcast `info` (a dict, read fresh each time) on the LAN."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)

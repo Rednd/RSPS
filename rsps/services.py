@@ -18,7 +18,7 @@ from . import config as C
 from . import lan
 from . import protocol as P
 from . import studio
-from .tunnel import ClientTunnel, HostTunnel, TunnelError
+from .tunnel import ClientTunnel, HostTunnel, TunnelError, resolve_udp
 
 
 # --------------------------------------------------------------------------- master API
@@ -117,7 +117,7 @@ class HostOptions:
     use_lan: bool = True
     allow_p2p: bool = True
     allow_relay: bool = True
-    port_forwarded: bool = False      # host forwarded tunnel (and studio) port; advertise direct modes
+    port_forwarded: bool = False      # host forwarded the UDP tunnel port; advertise tunnel joins
     advertise_ip: str = ""            # override public address shown to clients
     motd: str = ""
     companion: bool = True            # RSPS Studio plugin: chat relay + player names
@@ -136,12 +136,13 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
 
     api_server = None
     try:
-        cport = cfg.get("companion_port", companion.COMPANION_PORT)
+        cport = cfg["companion_port"]
         if opts.companion:
-            for path, changed in companion.install(cport):
+            installed = companion.install(cport)
+            for path, changed in installed:
                 if changed:
                     log(f"installed RSPS Studio plugin: {path}")
-            if not companion.plugin_dirs():
+            if not installed:
                 log("companion: no Studio plugin folder found; chat/names need the companion added to the place")
         api_server = companion.CompanionAPI(tunnel, opts.studio_port, opts.companion, log, cport,
                                             debug=opts.studio_output)
@@ -184,7 +185,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             info_ref = {"name": opts.name, "place": place_name, "password": bool(opts.password),
                         "studio_port": opts.studio_port, "tunnel_port": opts.tunnel_port,
                         "max_players": opts.max_players, "host_name": cfg["player_name"]}
-            tasks.append(asyncio.create_task(lan.broadcast_loop(info_ref, cfg["lan_port"], log)))
+            tasks.append(asyncio.create_task(lan.broadcast_loop(info_ref, cfg["lan_port"])))
             log(f"broadcasting on LAN (UDP {cfg['lan_port']})")
 
         async def register():
@@ -193,7 +194,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
                     "password": bool(opts.password), "modes": modes, "studio_port": opts.studio_port,
                     "tunnel_port": opts.tunnel_port, "advertise_ip": opts.advertise_ip, "version": __version__}
             r = await asyncio.to_thread(api.register, info)
-            master_ep = await asyncio.to_thread(_resolve, api.host, int(r["udp_port"]))
+            master_ep = await asyncio.to_thread(resolve_udp, api.host, int(r["udp_port"]))
             tunnel.set_master(master_ep, r["id"], r["secret"])
             log(f"advertised on master as id {r['id']} (public IP {r['your_ip']}); "
                 f"players can run: rsps join {r['id']}")
@@ -295,11 +296,6 @@ async def _start_studio_server(cmd, logf, port, log, stop_event, timeout=180.0):
     raise RuntimeError(f"Studio server did not open UDP {port} within {timeout:.0f}s")
 
 
-def _resolve(host, port):
-    from .tunnel import resolve_udp
-    return resolve_udp(host, port)
-
-
 # --------------------------------------------------------------------------- joining
 
 @dataclass
@@ -312,15 +308,19 @@ class JoinTarget:
     name: str = ""
     password_required: bool = False
 
+    @classmethod
+    def from_master(cls, info: dict) -> "JoinTarget":
+        """A server as the master lists it."""
+        return cls(info["address"], info["studio_port"], info["tunnel_port"], info["id"], info["modes"],
+                   info["name"], info["password"])
+
 
 def resolve_target(target: str, cfg: dict, master_url: str | None = None) -> JoinTarget:
     """Accept a master server id, or host[:tunnel_port] for direct / LAN joins."""
     if target.startswith("lan:"):
         target = target[4:]
     elif not ("." in target or ":" in target or target == "localhost"):
-        info = MasterAPI(master_url or cfg["master_url"]).get(target)
-        return JoinTarget(info["address"], info["studio_port"], info["tunnel_port"], info["id"],
-                          info["modes"], info["name"], info["password"])
+        return JoinTarget.from_master(MasterAPI(master_url or cfg["master_url"]).get(target))
     host, port = target, ""
     if target.count(":") == 1:
         host, port = target.split(":")
@@ -330,9 +330,9 @@ def resolve_target(target: str, cfg: dict, master_url: str | None = None) -> Joi
 def plan_modes(target: JoinTarget, requested: str) -> list[str]:
     if requested != "auto":
         return [requested]
-    order = []
     if target.server_id is None:
         return ["tunnel"]
+    order = []
     if "tunnel" in target.modes:
         order.append("tunnel")
     order += [m for m in ("p2p", "relay") if m in target.modes]
