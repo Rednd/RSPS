@@ -5,7 +5,9 @@
 -- launcher directly. It asks the server instead; the RSPS plugin there passes the
 -- request to the host's launcher, which tells this player's launcher over the RSPS
 -- connection. The player's mic state comes back as the RSPSVoice attribute
--- ("live" or "muted"), which is missing when this player isn't in voice chat.
+-- ("live" or "muted"), which is missing when this player isn't in voice chat, and
+-- how loud the audio they're sending is as RSPSMic (0-100), so the icon fills up
+-- while the mic is picking them up, like Roblox's own voice chat.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -13,9 +15,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local localPlayer = Players.LocalPlayer
 local toggle = ReplicatedStorage:WaitForChild("RSPSVoiceMute") :: RemoteEvent
 
--- Roblox's own voice chat mic icons, shipped with Studio (no upload needed)
-local ICON_LIVE = "rbxasset://textures/ui/VoiceChat/MicLight/Unmuted0.png"
+-- Roblox's own voice chat mic icons, shipped with Studio (no upload needed): a muted
+-- mic, and a mic whose green fill shows the level, in steps of 20
 local ICON_MUTED = "rbxasset://textures/ui/VoiceChat/MicLight/Muted.png"
+local function liveIcon(level: number): string
+	local step = math.clamp(math.floor(level / 20 + 0.5) * 20, 0, 100)
+	return ("rbxasset://textures/ui/VoiceChat/MicLight/Unmuted%d.png"):format(step)
+end
+local ICON_LIVE = liveIcon(0)
 -- Roblox's topbar buttons: 44 px circles, 12 px below the top, 8 px apart
 local SIZE = 44
 local TOP = 12
@@ -62,7 +69,8 @@ end)
 local function refresh()
 	local state = localPlayer:GetAttribute("RSPSVoice")
 	button.Visible = state == "live" or state == "muted"
-	icon.Image = if state == "muted" then ICON_MUTED else ICON_LIVE
+	local level = localPlayer:GetAttribute("RSPSMic")
+	icon.Image = if state == "muted" then ICON_MUTED else liveIcon(if type(level) == "number" then level else 0)
 end
 
 local last = 0
@@ -76,6 +84,7 @@ button.Activated:Connect(function()
 end)
 
 localPlayer:GetAttributeChangedSignal("RSPSVoice"):Connect(refresh)
+localPlayer:GetAttributeChangedSignal("RSPSMic"):Connect(refresh)
 refresh()
 gui.Parent = localPlayer:WaitForChild("PlayerGui")
 

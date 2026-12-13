@@ -52,6 +52,7 @@ class HostSession:
         self.voice = False         # this player's launcher wants voice chat
         self.voice_id = 0
         self.voice_muted = None    # mic state the player's launcher reports (None: unknown/old launcher)
+        self.mic_level = 0         # how loud the audio they're sending is, 0-100, for their mic icon
         self.mute_request = None   # (wanted state, give up at) while asking the launcher to (un)mute
         self.admin = False         # joined with the master's admin ticket
         self.lan = False           # joined straight from the host's own network (no password)
@@ -259,11 +260,15 @@ class HostTunnel(asyncio.DatagramProtocol):
             s.reply_addr = addr
             self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
             if payload and self.voice and s.voice:
-                state = P.jpayload(payload).get("muted")
+                report = P.jpayload(payload)
+                state = report.get("muted")
                 if isinstance(state, bool):
                     s.voice_muted = state
                     if s.mute_request and s.mute_request[0] == state:
                         s.mute_request = None
+                mic = report.get("mic")
+                if isinstance(mic, int):
+                    s.mic_level = max(0, min(100, mic))
         elif ftype == P.T_VOICE:
             if self.voice and s.voice:
                 s.reply_addr = addr
@@ -289,6 +294,11 @@ class HostTunnel(asyncio.DatagramProtocol):
             if s.authed and s.voice and s.name_claimed and s.voice_muted is not None:
                 out[s.session.hex()] = s.mute_request[0] if s.mute_request else s.voice_muted
         return out
+
+    def mic_levels(self) -> dict[str, int]:
+        """How loud each named voice player's outgoing audio is (0-100), by token."""
+        return {s.session.hex(): (0 if s.voice_muted else s.mic_level) for s in self.sessions.values()
+                if s.authed and s.voice and s.name_claimed and s.voice_muted is not None}
 
     def toggle_mute(self, token: str):
         """Ask a player's launcher to flip its mic mute (from the in-game button).
@@ -421,6 +431,7 @@ class ClientTunnel:
         self.on_voice = None            # callable(bytes) for voice packets from the host
         self.voice_control = None       # voice.VoiceControl while voice runs; the host can (un)mute it
         self._reported_mute = None
+        self._reported_mic = 0
         self._loop = None
         self.password = password or ""
         self.name = name
@@ -559,11 +570,16 @@ class ClientTunnel:
         # while in voice chat, keepalives carry the mic state so the host can show it in game
         ctl = self.voice_control
         if ctl is not None:
-            self._reported_mute = bool(ctl.muted)
-            self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session, {"muted": self._reported_mute}),
+            self._reported_mute, self._reported_mic = bool(ctl.muted), self._mic_level()
+            self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session,
+                                        {"muted": self._reported_mute, "mic": self._reported_mic}),
                                self.remote_addr)
         else:
             self.remote.sendto(P.frame(P.T_KEEPALIVE, self.session), self.remote_addr)
+
+    def _mic_level(self) -> int:
+        e = self.voice_control.engine if self.voice_control else None
+        return e.mic_level if e and e.running else 0
 
     async def _keepalive_loop(self):
         next_keepalive = time.time() + P.KEEPALIVE_INTERVAL
@@ -572,7 +588,9 @@ class ClientTunnel:
             if not self.connected:
                 break
             ctl = self.voice_control
-            if time.time() >= next_keepalive or (ctl is not None and bool(ctl.muted) != self._reported_mute):
+            changed = ctl is not None and (bool(ctl.muted) != self._reported_mute
+                                           or self._mic_level() != self._reported_mic)
+            if time.time() >= next_keepalive or changed:
                 next_keepalive = time.time() + P.KEEPALIVE_INTERVAL
                 self._send_keepalive()
             if time.time() - self.last_rx > 30:

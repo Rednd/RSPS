@@ -145,17 +145,6 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 		local data = request("GET", "/departed")
-		if type(data) == "table" and type(data.voice) == "table" then
-			-- mic state of each player in voice chat, for their on-screen mic button
-			for _, p in Players:GetPlayers() do
-				local t = p:GetAttribute("RSPSToken")
-				local muted = t and data.voice[t]
-				local state = if muted == true then "muted" elseif muted == false then "live" else nil
-				if p:GetAttribute("RSPSVoice") ~= state then
-					p:SetAttribute("RSPSVoice", state)
-				end
-			end
-		end
 		if type(data) == "table" and type(data.tokens) == "table" and #data.tokens > 0 then
 			local gone = {}
 			for _, t in data.tokens do
@@ -216,8 +205,23 @@ if hello.voice == true then
 					any = true
 				end
 			end
-			if any then
-				request("POST", "/positions", { p = positions })
+			local data = request("POST", "/positions", { p = if any then positions else {} })
+			-- each voice player's mic state ("live"/"muted") and how loud they're being heard
+			-- (RSPSMic, 0-100), for their on-screen mic button
+			if type(data) == "table" and type(data.voice) == "table" then
+				local levels = type(data.mic) == "table" and data.mic or {}
+				for _, p in Players:GetPlayers() do
+					local t = p:GetAttribute("RSPSToken")
+					local muted = t and data.voice[t]
+					local state = if muted == true then "muted" elseif muted == false then "live" else nil
+					if p:GetAttribute("RSPSVoice") ~= state then
+						p:SetAttribute("RSPSVoice", state)
+					end
+					local level = if state == "live" and type(levels[t]) == "number" then levels[t] else nil
+					if p:GetAttribute("RSPSMic") ~= level then
+						p:SetAttribute("RSPSMic", level)
+					end
+				end
 			end
 		end
 	end)

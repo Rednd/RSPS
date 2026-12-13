@@ -31,6 +31,7 @@ from pathlib import Path
 RATE = 24000
 FRAME = 480                     # samples per 20 ms frame
 HANGOVER_FRAMES = 15            # keep sending 300 ms after speech drops below the threshold
+LEVEL_FALL = 4.0                # mic meter: how fast it falls back, per 20 ms frame (0-100 scale)
 MAX_BUFFERED = 8                # per speaker; older audio is dropped to keep latency low
 PRIME_FRAMES = 2                # buffer this many frames before playing a new burst
 TALKING_HOLD = 0.35             # seconds a speaker counts as "talking" after their last packet
@@ -256,6 +257,8 @@ class VoiceEngine:
         self.lock = threading.Lock()
         self.running = False
         self.sending = False
+        self.mic_level = 0              # what the in-game mic icon shows: 0, 20, ... 100
+        self._level = 0.0
         self._seq = 0
         self._state = [0, 0]
         self._hang = 0
@@ -294,12 +297,15 @@ class VoiceEngine:
         if self.control.muted:
             self._hang = 0
             self.sending = False
+            self._meter(0.0)
             return
         samples = array.array("h", bytes(indata))
-        if rms(samples) >= self.control.threshold:
+        level = rms(samples)
+        if level >= self.control.threshold:
             self._hang = HANGOVER_FRAMES
         elif self._hang > 0:
             self._hang -= 1
+        self._meter(level if self._hang > 0 else 0.0)
         if self._hang <= 0:
             if self.sending:            # reset the codec between bursts
                 self._state = [0, 0]
@@ -308,6 +314,17 @@ class VoiceEngine:
         self.sending = True
         self._seq += 1
         self.send(encode_frame(self._seq, samples, self._state))
+
+    def _meter(self, level: float):
+        """Update mic_level for the in-game mic icon, from the level of audio being sent (0 when
+        nothing is): 20 at the threshold, up to 100 at 20 times louder. It falls back smoothly so
+        the icon doesn't flicker."""
+        target = 0.0
+        if level > 0:
+            ratio = max(level / max(self.control.threshold, 1.0), 1.0)
+            target = 20 + 80 * min(math.log(ratio) / math.log(20), 1.0)
+        self._level = max(target, self._level - LEVEL_FALL)
+        self.mic_level = int(round(self._level / 20)) * 20
 
     def _on_output(self, outdata, frames, _time, _status):
         mix = [0] * frames

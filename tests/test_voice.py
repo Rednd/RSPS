@@ -149,6 +149,17 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
         alice.voice_control.muted = False
         await self.wait_for(lambda: session.voice_muted is False)
 
+        # the mic level the launcher measures reaches the host, for the in-game mic icon
+        class Engine:
+            running, mic_level = True, 60
+        alice.voice_control.engine = Engine()
+        await self.wait_for(lambda: session.mic_level == 60)
+        self.assertEqual(self.host.mic_levels(), {token: 60})
+        alice.voice_control.muted = True
+        await self.wait_for(lambda: session.voice_muted is True)
+        self.assertEqual(self.host.mic_levels(), {token: 0})
+        alice.voice_control.muted = False
+
         # players without voice chat, and unknown players, have no button
         self.assertIsNone(self.host.toggle_mute(carol.session.hex()))
         self.assertIsNone(self.host.toggle_mute("00" * 8))
@@ -164,6 +175,26 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
 
 class Engine(unittest.TestCase):
     """VoiceEngine's send/receive logic, driven without sound devices."""
+
+    def test_mic_meter(self):
+        e = V.VoiceEngine(lambda b: None, V.VoiceControl(threshold=400))
+
+        def feed(amp, n):
+            frame = array.array("h", [amp if i % 2 else -amp for i in range(V.FRAME)]).tobytes()
+            levels = []
+            for _ in range(n):
+                e._on_input(frame, V.FRAME, None, None)
+                levels.append(e.mic_level)
+            return levels
+
+        self.assertEqual(feed(100, 5), [0] * 5)              # below the threshold: nothing sent
+        self.assertEqual(feed(500, 3)[-1], 20)              # just above it
+        self.assertEqual(feed(9000, 3)[-1], 100)            # loud
+        falling = feed(0, 40)
+        self.assertEqual(falling, sorted(falling, reverse=True))   # falls back smoothly...
+        self.assertEqual(falling[-1], 0)                    # ...to nothing
+        e.control.muted = True
+        self.assertEqual(feed(9000, 3)[-1], 0)              # muted: nothing
 
     def test_vad_mute_and_mixing(self):
         sent = []

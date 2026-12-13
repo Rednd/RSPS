@@ -81,10 +81,13 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player1"),
                          (200, {"name": "Alice", "token": (b"a" * 8).hex()}))
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player2"), (200, {"name": None, "token": None}))
-        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [], "voice": {}}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
         self.tunnel._close_session(self.tunnel.sessions[b"a" * 8], "client disconnected")
-        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [(b"a" * 8).hex()], "voice": {}}))
-        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [], "voice": {}}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [(b"a" * 8).hex()]}))
+        self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
+        # positions are posted 4 times a second; the answer carries mic states and levels
+        self.assertEqual(await self.req("POST", "/rsps/positions", {"p": {}}),
+                         (200, {"ok": True, "voice": {}, "mic": {}}))
         # Alice isn't in voice chat, so the mic button does nothing
         self.assertEqual(await self.req("POST", "/rsps/mute", {"token": (b"a" * 8).hex()}), (200, {"muted": None}))
         await self.req("POST", "/rsps/log", {"name": "Alice", "text": "hello"})

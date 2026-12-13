@@ -157,7 +157,8 @@ class CompanionAPI:
                 ev = {}
             if isinstance(ev.get("p"), dict):
                 self.tunnel.update_positions(ev["p"])
-            return 200, {"ok": True}
+            # polled 4 times a second: each voice player's mic state and level, for their mic button
+            return 200, {"ok": True, "voice": self.tunnel.voice_states(), "mic": self.tunnel.mic_levels()}
         if url.path == "/rsps/colors":
             # custom name colors from the master's admins, by name as moderation compares names
             return 200, {"colors": [[P.name_key(c.get("name", "")), c.get("color", "")]
@@ -166,8 +167,7 @@ class CompanionAPI:
             q = parse_qs(url.query)
             return 200, {"ok": self.tunnel.name_allowed(q.get("token", [""])[0], q.get("name", [""])[0][:64])}
         if url.path == "/rsps/departed":
-            # polled every second by the plugin; also carries each voice player's mic state
-            return 200, {"tokens": self.tunnel.take_departed(), "voice": self.tunnel.voice_states()}
+            return 200, {"tokens": self.tunnel.take_departed()}
         if url.path == "/rsps/mute" and method == "POST":
             try:
                 ev = json.loads(body or b"{}")
