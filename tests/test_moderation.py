@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rsps import config as C  # noqa: E402
 from rsps import protocol as P  # noqa: E402
 from rsps.master import MasterState, Moderation, run_master  # noqa: E402
-from rsps.services import HostOptions, JoinTarget, MasterAPI, run_host  # noqa: E402
+from rsps.services import HostOptions, JoinTarget, MasterAPI, run_host, run_join  # noqa: E402
 from rsps.tunnel import ClientTunnel, HostSession, HostTunnel, TunnelError  # noqa: E402
 
 from test_e2e import Echo, roundtrip  # noqa: E402
@@ -203,6 +203,23 @@ class Joins(unittest.IsolatedAsyncioTestCase):
         c.admin_ticket = await asyncio.to_thread(self.api.admin_ticket, self.sid, os.urandom(P.SESSION_LEN).hex())
         with self.assertRaisesRegex(TunnelError, "wrong password"):
             await c.connect_direct("127.0.0.1", TUNNEL)
+
+    async def test_admin_lan_join(self):
+        # a LAN entry (straight to the host's tunnel) matched to the master's listing by id
+        target = JoinTarget("127.0.0.1", STUDIO, TUNNEL, server_id=self.sid, admin=True)
+        stop, logs = asyncio.Event(), []
+        job = asyncio.create_task(run_join(target, self.cfg, "tunnel", "", logs.append, launch_studio=False,
+                                           stop_event=stop, local_port=next(self.ports)))
+        try:
+            for _ in range(50):
+                if any("master admin" in line for line in self.logs):
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                self.fail("admin LAN join failed: " + "\n".join(logs))
+        finally:
+            stop.set()
+            await asyncio.wait_for(job, 10)
 
     async def test_admin_joins_full_server(self):
         first = await self._client("First", "hunter2")

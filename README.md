@@ -228,7 +228,7 @@ The host's log shows `joined … as a master admin` when one does.
 
 **Limits:**
 - Hosts and players need a launcher with moderation support; older ones ignore it.
-- It only covers joins through the master's listing. Joining by IP or `lan:` doesn't involve the master, so there's no admin pass, but hosts still refuse reserved names they've received from the master.
+- Admin passes come from the master, so they need the server to be listed there. Joining from the GUI's LAN list works when the host is also on the master; joining by IP or `rsps join lan:…` doesn't ask the master, so there's no pass, though hosts still refuse reserved names they've received from it.
 - Hosts who run modified code can ignore it: moderation is for keeping names and access straight among people using RSPS normally, not a security boundary against a hostile host.
 
 ## Troubleshooting
