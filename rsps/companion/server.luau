@@ -75,10 +75,26 @@ local function cleanName(s: string): string
 	return s:sub(1, MAX_NAME)
 end
 
+-- On an RSPS-hosted server the plugin checks names against the master's reserved names.
+local function nameAllowed(p: Player, name: string): boolean
+	local check = game:GetService("ServerStorage"):FindFirstChild("RSPSNameAllowed")
+	if not (check and check:IsA("BindableFunction")) then
+		return true
+	end
+	local ok, allowed = pcall(function()
+		return (check :: BindableFunction):Invoke(p, name)
+	end)
+	return not ok or allowed ~= false
+end
+
 local function setName(p: Player, newName: string, announce: boolean): boolean
 	newName = cleanName(newName)
 	if newName == "" then
 		return false
+	end
+	if not nameAllowed(p, newName) then
+		system("The name " .. newName .. " is reserved on this server's master.", p)
+		return true
 	end
 	local old = nameOf(p)
 	p:SetAttribute("RSPSName", newName)

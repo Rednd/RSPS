@@ -68,6 +68,16 @@ local function inject(className: string, name: string, source: string, parent: I
 end
 
 if hello.companion then
+	-- /nick asks the host whether a name is reserved on the master (admins may use any)
+	local nameCheck = Instance.new("BindableFunction")
+	nameCheck.Name = "RSPSNameAllowed"
+	nameCheck.OnInvoke = function(p: Player, name: string): boolean
+		local token = p:GetAttribute("RSPSToken")
+		local data = request("GET", "/name_ok?token=" .. HttpService:UrlEncode(tostring(token or ""))
+			.. "&name=" .. HttpService:UrlEncode(name))
+		return not (type(data) == "table" and data.ok == false)
+	end
+	nameCheck.Parent = game:GetService("ServerStorage")
 	inject("Script", "RSPSCompanionServer", script.ServerSource.Value, ServerScriptService)
 	inject("LocalScript", "RSPSCompanionClient", script.ClientSource.Value,
 		StarterPlayer:WaitForChild("StarterPlayerScripts"))

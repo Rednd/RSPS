@@ -5,6 +5,8 @@
   punching (peer-to-peer).
 * UDP relay (optional): forwards tunnel frames between client and host when
   hole punching fails.
+* Moderation (optional, --moderation FILE): blocked names, and admin addresses
+  that may use them and join any server without its password.
 
 Run with:  python rsps.py master --http-port 8780 --udp-port 8781
 """
@@ -21,6 +23,7 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse
 
 from . import protocol as P
@@ -57,9 +60,72 @@ def _int(value, lo, hi, default):
     return max(lo, min(hi, v))
 
 
+class Moderation:
+    """The master's moderation file (JSON), re-read whenever it changes:
+
+        {"blocked_names": ["Rednd", "*admin*"],      # nobody but admins may use these
+         "admins": ["203.0.113.7", "192.168.1.0/24"]} # addresses/ranges as the master sees them
+    """
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else None
+        self.blocked: list[str] = []
+        self.admins: list = []
+        self._stamp = None
+        self.reload()
+
+    def reload(self):
+        if not self.path:
+            return
+        try:
+            st = self.path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = "missing"
+        if stamp == self._stamp:
+            return
+        self._stamp = stamp
+        if stamp == "missing":
+            if self.blocked or self.admins:
+                log.warning("moderation file %s is gone; no names blocked, no admins", self.path)
+            else:
+                log.info("no moderation file at %s (create it to block names or add admins)", self.path)
+            self.blocked, self.admins = [], []
+            return
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("the file must hold a JSON object")
+        except (OSError, ValueError) as e:
+            log.warning("can't read moderation file %s: %s (keeping the previous settings)", self.path, e)
+            return
+        blocked = [P.name_key(n) for n in data.get("blocked_names") or [] if isinstance(n, str)]
+        admins = []
+        for a in data.get("admins") or []:
+            try:
+                admins.append(ipaddress.ip_network(str(a).strip(), strict=False))
+            except ValueError:
+                log.warning("moderation: %r isn't an IP address or range; ignored", a)
+        self.blocked = sorted({b for b in blocked if b.replace("*", "")})
+        self.admins = admins
+        log.info("moderation: %d blocked name(s), %d admin address(es)", len(self.blocked), len(self.admins))
+
+    def is_admin(self, ip) -> bool:
+        try:
+            addr = ipaddress.ip_address(str(ip).split("%")[0])
+        except ValueError:
+            return False
+        return any(addr.version == n.version and addr in n for n in self.admins)
+
+    def name_blocked(self, name) -> bool:
+        return P.name_blocked(name, self.blocked)
+
+
 class MasterState:
-    def __init__(self, relay_enabled=True, public_udp_port=None, udp_port=P.MASTER_UDP_PORT, public_ip=None):
+    def __init__(self, relay_enabled=True, public_udp_port=None, udp_port=P.MASTER_UDP_PORT, public_ip=None,
+                 moderation=None):
         self.lock = threading.Lock()
+        self.mod = Moderation(moderation)
         # The master's own public address (IP or hostname). Hosts on the master's LAN are
         # only seen by their LAN address; outside players get this address for them instead.
         self.public_ip_spec = public_ip or None
@@ -78,6 +144,10 @@ class MasterState:
                 return 503, {"error": "master is full"}
             if sum(1 for s in self.servers.values() if s["public_ip"] == ip) >= MAX_SERVERS_PER_IP:
                 return 429, {"error": "too many servers from this address"}
+            host_name = _clip(body.get("host_name"), 32)
+            if self.mod.name_blocked(host_name) and not self.mod.is_admin(ip):
+                return 403, {"error": f"the name {host_name!r} is reserved on this master server; "
+                                      "change your name (player_name) and host again"}
             sid = secrets.token_hex(4)
             while sid in self.servers:
                 sid = secrets.token_hex(4)
@@ -92,7 +162,7 @@ class MasterState:
                 "name": _clip(body.get("name"), 64, "Unnamed server") or "Unnamed server",
                 "description": _clip(body.get("description"), 256),
                 "place": _clip(body.get("place"), 128),
-                "host_name": _clip(body.get("host_name"), 32),
+                "host_name": host_name,
                 "max_players": _int(body.get("max_players"), 1, 200, 8),
                 "players": 0,
                 "password": bool(body.get("password")),
@@ -115,6 +185,7 @@ class MasterState:
             "udp_port": self.udp_port,
             "relay": self.relay_enabled,
             "heartbeat_interval": P.HEARTBEAT_INTERVAL,
+            "blocked_names": self.mod.blocked,
         }
 
     def _auth(self, sid, body):
@@ -131,7 +202,25 @@ class MasterState:
             srv["last_seen"] = time.time()
             if "players" in body:
                 srv["players"] = _int(body.get("players"), 0, 1000, srv["players"])
-        return 200, {"ok": True}
+        return 200, {"ok": True, "blocked_names": self.mod.blocked}
+
+    def admin_ticket(self, sid: str, body: dict, ip: str) -> tuple[int, dict]:
+        """A ticket that lets an admin's session past one server's password and checks."""
+        if not self.mod.is_admin(ip):
+            return 403, {"error": "not an admin on this master"}
+        session = str(body.get("session", ""))
+        try:
+            if len(bytes.fromhex(session)) != P.SESSION_LEN:
+                raise ValueError
+        except ValueError:
+            return 400, {"error": "bad session"}
+        with self.lock:
+            srv = self.servers.get(sid)
+            if not srv:
+                return 404, {"error": "server not found"}
+            ticket = P.admin_ticket(srv["secret"], session)
+        log.info("admin ticket for %s on server %s", ip, sid)
+        return 200, ticket
 
     def unregister(self, sid: str, body: dict) -> tuple[int, dict]:
         with self.lock:
@@ -182,6 +271,7 @@ class MasterState:
             "tunnel_port": srv["tunnel_port"],
             "p2p_ready": srv["udp_ep"] is not None,
             "uptime": int(time.time() - srv["created"]),
+            "admin": bool(viewer_ip) and self.mod.is_admin(viewer_ip),
         }
 
     def list_servers(self, viewer_ip: str | None = None) -> list[dict]:
@@ -195,6 +285,7 @@ class MasterState:
 
     def cleanup(self):
         self.refresh_public_ip()
+        self.mod.reload()
         now = time.time()
         with self.lock:
             for sid in [k for k, s in self.servers.items() if now - s["last_seen"] > P.SERVER_TTL]:
@@ -269,6 +360,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(*self.state.heartbeat(parts[3], body))
             if parts[4] == "unregister":
                 return self._send(*self.state.unregister(parts[3], body))
+            if parts[4] == "admin":
+                return self._send(*self.state.admin_ticket(parts[3], body, self.client_ip()))
         self._send(404, {"error": "not found"})
 
     def _html(self):
@@ -376,9 +469,9 @@ class MasterUDP(asyncio.DatagramProtocol):
 
 
 async def run_master(bind="0.0.0.0", http_port=P.MASTER_HTTP_PORT, udp_port=P.MASTER_UDP_PORT,
-                     relay=True, trust_proxy=False, public_udp_port=None, public_ip=None):
+                     relay=True, trust_proxy=False, public_udp_port=None, public_ip=None, moderation=None):
     state = MasterState(relay_enabled=relay, public_udp_port=public_udp_port, udp_port=udp_port,
-                        public_ip=public_ip)
+                        public_ip=public_ip, moderation=moderation)
     handler = type("Handler", (_Handler,), {"state": state, "trust_proxy": trust_proxy})
     httpd = ThreadingHTTPServer((bind, http_port), handler)
     httpd.daemon_threads = True

@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+# the master's moderation file (deploy/master-start.sh)
+/master-data/
 # portable Python downloaded by the run-* launchers
 /python/
 /.python-download/

@@ -53,6 +53,7 @@ class HostSession:
         self.voice_id = 0
         self.voice_muted = None    # mic state the player's launcher reports (None: unknown/old launcher)
         self.mute_request = None   # (wanted state, give up at) while asking the launcher to (un)mute
+        self.admin = False         # joined with the master's admin ticket
 
 
 class HostTunnel(asyncio.DatagramProtocol):
@@ -83,6 +84,7 @@ class HostTunnel(asyncio.DatagramProtocol):
         self.server_id = None
         self.secret = None
         self.public_ep = None
+        self.blocked_names: list[str] = []   # from the master's moderation file
         self._tasks: list[asyncio.Task] = []
 
     # lifecycle
@@ -121,6 +123,14 @@ class HostTunnel(asyncio.DatagramProtocol):
         waiting[0].name_claimed = True
         return waiting[0].name or None, waiting[0].session.hex()
 
+    def name_allowed(self, token: str, name: str) -> bool:
+        """May the player with this session token use `name` (e.g. with /nick)?"""
+        try:
+            s = self.sessions.get(bytes.fromhex(str(token)))
+        except ValueError:
+            s = None
+        return bool(s and s.admin) or not P.name_blocked(name, self.blocked_names)
+
     def take_departed(self) -> list[str]:
         gone, self.departed = self.departed, []
         return gone
@@ -157,7 +167,7 @@ class HostTunnel(asyncio.DatagramProtocol):
                 return
             s = self.sessions.get(sid)
             if s is None:
-                if len(self.sessions) >= self.max_sessions:
+                if len(self.sessions) >= self.max_sessions + 8:   # room for admins joining a full server
                     return
                 s = self.sessions[sid] = HostSession(sid, msg.get("mode", "p2p"))
             s.mode = msg.get("mode", s.mode)
@@ -303,17 +313,30 @@ class HostTunnel(asyncio.DatagramProtocol):
 
     def _on_hello(self, sid, s, payload, addr):
         hello = P.jpayload(payload)
-        if not P.check_auth(self.password, sid, hello.get("auth")):
-            self.transport.sendto(P.jframe(P.T_REJECT, sid, {"reason": "wrong password"}), addr)
+        name = str(hello.get("name") or "")[:32]
+        # the master's admins skip the password, blocked-name and server-full checks
+        admin = P.check_admin_ticket(self.secret, sid, hello.get("admin"))
+        reason = None
+        if admin:
+            pass
+        elif not P.check_auth(self.password, sid, hello.get("auth")):
+            reason = "wrong password"
+        elif P.name_blocked(name, self.blocked_names):
+            reason = f"the name {name!r} is reserved on this master server; pick another name"
+        elif not (s and (s.authed or s.opening)) and sum(
+                1 for x in self.sessions.values() if x.authed or x.opening) >= self.max_sessions:
+            reason = "server full"
+        if reason is None and s is None and len(self.sessions) >= self.max_sessions + 8:
+            reason = "server full"
+        if reason:
+            self.transport.sendto(P.jframe(P.T_REJECT, sid, {"reason": reason}), addr)
             return
         if s is None:
-            if len(self.sessions) >= self.max_sessions:
-                self.transport.sendto(P.jframe(P.T_REJECT, sid, {"reason": "server full"}), addr)
-                return
             s = self.sessions[sid] = HostSession(sid, "tunnel")
         s.reply_addr = addr
         s.last = time.time()
-        s.name = str(hello.get("name") or "")[:32]
+        s.name = name
+        s.admin = admin
         s.voice = bool(hello.get("voice"))
         if not s.voice_id:
             s.voice_id = self._next_voice_id
@@ -339,7 +362,8 @@ class HostTunnel(asyncio.DatagramProtocol):
             return
         s.authed = True
         via = "relay" if s.reply_addr == self.master_ep else f"{s.reply_addr[0]}:{s.reply_addr[1]}"
-        self.log(f"player {s.name or '?'} joined via {s.mode} ({via}); {self.player_count} connected")
+        admin = " as a master admin (password and name checks skipped)" if s.admin else ""
+        self.log(f"player {s.name or '?'} joined via {s.mode} ({via}){admin}; {self.player_count} connected")
         self._send_accept(s)
 
     def _send_accept(self, s):
@@ -380,6 +404,7 @@ class ClientTunnel:
         self._peer_fut = None
         self._tasks: list[asyncio.Task] = []
         self.rx = self.tx = 0
+        self.admin_ticket = None    # from the master, for its admins
 
     async def open(self):
         loop = asyncio.get_running_loop()
@@ -472,7 +497,10 @@ class ClientTunnel:
         loop = asyncio.get_running_loop()
         self._accept_fut = loop.create_future()
         auth = P.auth_token(self.password, self.session) if self.password else ""
-        hello = P.jframe(P.T_HELLO, self.session, {"auth": auth, "name": self.name, "voice": self.voice})
+        hello = {"auth": auth, "name": self.name, "voice": self.voice}
+        if self.admin_ticket:
+            hello["admin"] = self.admin_ticket
+        hello = P.jframe(P.T_HELLO, self.session, hello)
         end = loop.time() + timeout
         while not self._accept_fut.done() and loop.time() < end:
             for ep in targets:

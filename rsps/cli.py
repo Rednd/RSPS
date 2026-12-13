@@ -45,7 +45,7 @@ def cmd_master(a, cfg):
     try:
         asyncio.run(run_master(a.bind, a.http_port, a.udp_port, relay=not a.no_relay,
                                trust_proxy=a.trust_proxy, public_udp_port=a.public_udp_port,
-                               public_ip=a.public_ip))
+                               public_ip=a.public_ip, moderation=a.moderation))
     except KeyboardInterrupt:
         pass
 
@@ -205,6 +205,9 @@ def build_parser():
     m.add_argument("--public-ip", metavar="IP_OR_HOST",
                    help="this network's public IP (or a hostname resolving to it). Hosts on the master's "
                         "own LAN are shown to outside players at this address instead of their LAN IP")
+    m.add_argument("--moderation", metavar="FILE",
+                   help="JSON file of blocked names and admin addresses (re-read when it changes; "
+                        "see deploy/moderation.example.json)")
     m.add_argument("-v", "--verbose", action="store_true")
     m.set_defaults(fn=cmd_master)
 

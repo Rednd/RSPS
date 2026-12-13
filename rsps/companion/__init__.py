@@ -156,6 +156,9 @@ class CompanionAPI:
             if isinstance(ev.get("p"), dict):
                 self.tunnel.update_positions(ev["p"])
             return 200, {"ok": True}
+        if url.path == "/rsps/name_ok":
+            q = parse_qs(url.query)
+            return 200, {"ok": self.tunnel.name_allowed(q.get("token", [""])[0], q.get("name", [""])[0][:64])}
         if url.path == "/rsps/departed":
             # polled every second by the plugin; also carries each voice player's mic state
             return 200, {"tokens": self.tunnel.take_departed(), "voice": self.tunnel.voice_states()}
