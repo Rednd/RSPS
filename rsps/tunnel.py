@@ -86,6 +86,7 @@ class HostTunnel(asyncio.DatagramProtocol):
         self.secret = None
         self.public_ep = None
         self.blocked_names: list[str] = []   # from the master's moderation file
+        self.banned: list[dict] = []          # the master's IP bans: [{"ip", "reason"}]
         self._tasks: list[asyncio.Task] = []
 
     # lifecycle
@@ -131,6 +132,22 @@ class HostTunnel(asyncio.DatagramProtocol):
         except ValueError:
             s = None
         return bool(s and s.admin) or not P.name_blocked(name, self.blocked_names)
+
+    def roster(self) -> list[dict]:
+        """Connected players for the master's admins: session, name, and the address they
+        connect from (None when relayed: the master knows that one itself)."""
+        return [{"s": s.session.hex(), "name": s.name, "via": s.mode,
+                 "ip": s.reply_addr[0] if s.reply_addr and s.reply_addr != self.master_ep else None}
+                for s in self.sessions.values() if s.authed]
+
+    def kick(self, session_hex: str, reason: str):
+        """Disconnect a player the master has banned."""
+        try:
+            s = self.sessions.get(bytes.fromhex(str(session_hex)))
+        except ValueError:
+            return
+        if s and not s.admin:
+            self._close_session(s, reason)
 
     def take_departed(self) -> list[str]:
         gone, self.departed = self.departed, []
@@ -318,8 +335,12 @@ class HostTunnel(asyncio.DatagramProtocol):
         # the master's admins skip the password, blocked-name and server-full checks
         admin = P.check_admin_ticket(self.secret, sid, hello.get("admin"))
         lan = self._from_lan(s, addr)
+        relayed = (s is not None and s.mode == "relay") or addr == self.master_ep
+        ban = None if relayed else P.find_ban(addr[0], self.banned)   # the master refuses relayed ones
         reason = None
-        if admin:
+        if ban and not admin:
+            reason = P.ban_message(ban)
+        elif admin:
             pass
         elif not lan and not P.check_auth(self.password, sid, hello.get("auth")):
             reason = "wrong password"

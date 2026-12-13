@@ -61,6 +61,7 @@ class App:
         self._build_browse(nb)
         self._build_host(nb)
         self._build_settings(nb)
+        self._build_admin(nb)
 
         logframe = ttk.LabelFrame(pane, text="Log")
         pane.add(logframe, weight=1)
@@ -186,11 +187,17 @@ class App:
 
     def _refresh_worker(self):
         found, errors = {}, []
+        api = MasterAPI(self.cfg["master_url"])
         try:
-            for s in MasterAPI(self.cfg["master_url"]).list():
+            for s in api.list():
                 found["m:" + s["id"]] = {**s, "source": "master"}
         except MasterError as e:
             errors.append(str(e))
+        try:
+            admin = api.admin_view()      # refused unless the master lists this address as an admin
+        except MasterError:
+            admin = None
+        self.ui(self._show_admin, admin)
         try:
             for s in lan.scan(2.5, self.cfg["lan_port"]):
                 found[f"l:{s['address']}:{s.get('tunnel_port')}"] = {
@@ -210,6 +217,125 @@ class App:
         if errors:
             msg += "  |  " + "; ".join(errors)
         self.status.configure(text=msg)
+
+    # ------------------------------------------------------------------ admin tab
+    # Shown only while the master confirms this computer's address is one of its admins;
+    # the master checks that again for every ban and unban.
+    def _build_admin(self, nb):
+        self.nb = nb
+        f = self.admin_tab = ttk.Frame(nb, padding=8)
+        nb.add(f, text="Admin")
+        nb.hide(f)
+        self.admin_shown = False
+        self.admin_pick = ("", "")   # (ip, name) of the selected host, player or ban
+
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Button(top, text="Refresh", command=self.refresh).pack(side="left")
+        self.admin_status = ttk.Label(top, text="")
+        self.admin_status.pack(side="left", padx=10)
+
+        ttk.Label(f, text="Hosts and players (select one to fill in its address)").pack(anchor="w", pady=(8, 0))
+        cols = ("who", "name", "server", "ip", "via")
+        self.people = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse", height=7)
+        for c, w in zip(cols, (60, 150, 200, 150, 70)):
+            self.people.heading(c, text={"ip": "IP address"}.get(c, c.title()))
+            self.people.column(c, width=w, anchor="w")
+        self.people.pack(fill="both", expand=True, pady=4)
+        self.people.bind("<<TreeviewSelect>>", self._admin_pick)
+
+        form = ttk.Frame(f)
+        form.pack(fill="x", pady=4)
+        ttk.Label(form, text="IP or range").pack(side="left")
+        self.ban_ip = ttk.Entry(form, width=18)
+        self.ban_ip.pack(side="left", padx=4)
+        ttk.Label(form, text="Message").pack(side="left", padx=(8, 0))
+        self.ban_reason = ttk.Entry(form)
+        self.ban_reason.pack(side="left", padx=4, fill="x", expand=True)
+        ttk.Button(form, text="Ban", command=self._ban).pack(side="left")
+
+        ttk.Label(f, text="Bans (banning an address again replaces its message)").pack(anchor="w", pady=(8, 0))
+        cols = ("ip", "name", "reason", "at")
+        self.bans_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse", height=5)
+        for c, w, t in zip(cols, (150, 130, 300, 130), ("IP address", "Name", "Message", "When")):
+            self.bans_tree.heading(c, text=t)
+            self.bans_tree.column(c, width=w, anchor="w")
+        self.bans_tree.pack(fill="both", expand=True, pady=4)
+        self.bans_tree.bind("<<TreeviewSelect>>", self._ban_pick)
+        ttk.Button(f, text="Unban selected", command=self._unban).pack(anchor="e")
+
+    def _show_admin(self, data):
+        if data is None:
+            if self.admin_shown:
+                self.nb.hide(self.admin_tab)
+                self.admin_shown = False
+            return
+        if not self.admin_shown:
+            self.nb.add(self.admin_tab)
+            self.admin_shown = True
+            self.log("this master lists you as an admin: see the Admin tab")
+        self.people.delete(*self.people.get_children())
+        for s in data.get("servers", []):
+            self.people.insert("", "end", values=("host", s.get("host_name", ""), s.get("name", ""),
+                                                  s.get("host_ip", ""), ""))
+            for p in s.get("players", []):
+                self.people.insert("", "end", values=("player", p.get("name", ""), s.get("name", ""),
+                                                      p.get("ip") or "(on the host's LAN)", p.get("via", "")))
+        self.bans_tree.delete(*self.bans_tree.get_children())
+        for b in data.get("bans", []):
+            self.bans_tree.insert("", "end", iid=b["ip"], values=(b["ip"], b.get("name", ""), b.get("reason", ""),
+                                                                  b.get("at", "")))
+        self.admin_status.configure(text=f"admin on {self.cfg['master_url']} (it sees you as {data.get('you')})")
+
+    def _admin_pick(self, _event=None):
+        sel = self.people.selection()
+        if not sel:
+            return
+        _who, name, _server, ip, _via = self.people.item(sel[0], "values")
+        self.admin_pick = (ip, name)
+        self.ban_ip.delete(0, "end")
+        if not ip.startswith("("):
+            self.ban_ip.insert(0, ip)
+
+    def _ban_pick(self, _event=None):
+        sel = self.bans_tree.selection()
+        if sel:
+            ip, name, reason, _at = self.bans_tree.item(sel[0], "values")
+            self.admin_pick = (ip, name)
+            self.ban_ip.delete(0, "end")
+            self.ban_ip.insert(0, ip)
+            self.ban_reason.delete(0, "end")
+            self.ban_reason.insert(0, reason)
+
+    def _admin_call(self, what, fn, *args):
+        def work():
+            try:
+                fn(*args)
+                self.log(what)
+            except MasterError as e:
+                self.ui(messagebox.showerror, "Admin", str(e))
+            self.ui(self.refresh)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ban(self):
+        ip, reason = self.ban_ip.get().strip(), self.ban_reason.get().strip()
+        if not ip:
+            messagebox.showinfo("Ban", "Select a host or player, or type an IP address.")
+            return
+        if not messagebox.askyesno("Ban", f"Ban {ip} from hosting and joining on this master?"
+                                   + (f"\n\nThey'll see: {reason}" if reason else "")):
+            return
+        api = MasterAPI(self.cfg["master_url"])
+        name = self.admin_pick[1] if self.admin_pick[0] == ip else ""   # only if still the selected one
+        self._admin_call(f"banned {ip}" + (f": {reason}" if reason else ""), api.ban, ip, reason, name)
+
+    def _unban(self):
+        sel = self.bans_tree.selection()
+        if not sel:
+            messagebox.showinfo("Unban", "Select a ban first.")
+            return
+        api = MasterAPI(self.cfg["master_url"])
+        self._admin_call(f"unbanned {sel[0]}", api.unban, sel[0])
 
     def toggle_join(self):
         if self.join_job and not self.join_job.done():

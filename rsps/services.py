@@ -89,10 +89,29 @@ class MasterAPI:
             raise MasterError(data.get("error", f"HTTP {code}"))
         return data
 
-    def heartbeat(self, sid, secret, players) -> dict | None:
+    def heartbeat(self, sid, secret, players, roster=None) -> dict | None:
         """The master's answer, or None if it forgot this server."""
-        code, data = _http("POST", f"{self.url}/api/servers/{sid}/heartbeat", {"secret": secret, "players": players})
+        body = {"secret": secret, "players": players, "roster": roster or []}
+        code, data = _http("POST", f"{self.url}/api/servers/{sid}/heartbeat", body)
         return data if code == 200 else None
+
+    # admins only (the master checks the address asking)
+    def admin_view(self) -> dict:
+        code, data = _http("GET", f"{self.url}/api/admin")
+        if code != 200:
+            raise MasterError(data.get("error", f"HTTP {code}"))
+        return data
+
+    def ban(self, ip, reason="", name="") -> dict:
+        code, data = _http("POST", f"{self.url}/api/admin/ban", {"ip": ip, "reason": reason, "name": name})
+        if code != 200:
+            raise MasterError(data.get("error", f"HTTP {code}"))
+        return data
+
+    def unban(self, ip):
+        code, data = _http("POST", f"{self.url}/api/admin/unban", {"ip": ip})
+        if code != 200:
+            raise MasterError(data.get("error", f"HTTP {code}"))
 
     def admin_ticket(self, sid, session_hex) -> dict | None:
         """A ticket past the server's password and checks, if this master lists us as an admin."""
@@ -222,12 +241,16 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
                     if reg is None:
                         reg = await register()
                     else:
-                        hb = await asyncio.to_thread(api.heartbeat, reg["id"], reg["secret"], tunnel.player_count)
+                        hb = await asyncio.to_thread(api.heartbeat, reg["id"], reg["secret"], tunnel.player_count,
+                                                     tunnel.roster())
                         if hb is None:
                             log("master forgot this server; re-registering")
                             reg = None
                             continue
                         tunnel.blocked_names = hb.get("blocked_names") or []
+                        tunnel.banned = hb.get("banned") or []
+                        for k in hb.get("kick") or []:
+                            tunnel.kick(k.get("s"), k.get("reason") or "banned from this master server")
                 except MasterError as e:
                     log(f"master: {e} (retrying)")
                     reg = None
@@ -404,7 +427,7 @@ async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=
                     break
                 except TunnelError as e:
                     last = e
-                    if "refused" in str(e):
+                    if "refused" in str(e) or "banned" in str(e):
                         raise
                     log(f"{m}: {e}")
             if not tunnel.connected:
