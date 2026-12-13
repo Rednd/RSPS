@@ -231,6 +231,17 @@ The host's log shows `joined … as a master admin` when one does.
 - Admin passes come from the master, so they need the server to be listed there. Joining from the GUI's LAN list works when the host is also on the master; joining by IP or `rsps join lan:…` doesn't ask the master, so there's no pass, though hosts still refuse reserved names they've received from it.
 - Hosts who run modified code can ignore it: moderation is for keeping names and access straight among people using RSPS normally, not a security boundary against a hostile host.
 
+### Banning addresses
+
+Admins get an **Admin** tab in the launcher. It only appears when the master confirms your address is on its `admins` list, and the master checks that again for every ban and unban, so nobody else can use them.
+
+- **The tab** lists every server's host and the players in each game, with the IP address the master would ban, and the current bans. Select a host or player to fill in their address, or type an address or range (like `198.51.100.0/24`).
+- **Message:** add a message to a ban, and the banned person sees it (`banned from this master server: <message>`). Banning the same address again replaces its message.
+- **A banned address** can't host (its servers come off the list immediately), see the server list, or join a server on this master. Players already in a game are disconnected within about 15 seconds. **Unban selected** lifts a ban.
+- **Admins can't be banned,** so you can't lock yourself out: remove an address from `admins` first.
+- **Where bans are kept:** `master-data/bans.json` (next to the moderation file), which you can also edit by hand. The master re-reads it within 5 seconds. A master run without `--moderation` keeps bans only until it restarts.
+- **Limits:** players on a host's own LAN have no address the master can ban, and like the rest of moderation, bans need hosts and players on a launcher with this feature.
+
 ## Troubleshooting
 
 **`… answered with HTTP …, not the RSPS master API`.** Something other than the master answered, usually a web server's default page. Check the master URL: a master served over HTTPS needs `https://`, and the plain master listens on port 8780.
@@ -302,8 +313,10 @@ client: -task StartClient -placeId 0 -universeId 0 -server {server} -port {port}
 - Each listed server includes `admin`: whether the address asking is an admin on this master.
 - `GET /api/health`: health check, including the master's UDP port and whether relay is on.
 - `POST /api/servers`: register a server. Body: `{name, description, place, host_name, max_players, password: bool, modes, studio_port, tunnel_port, advertise_ip}`. Response: `{id, secret, your_ip, udp_port, relay, heartbeat_interval, blocked_names}`.
-- `POST /api/servers/{id}/heartbeat`: body `{secret, players}`; response `{ok, blocked_names}`. Servers are dropped after 45 s without one.
+- `POST /api/servers/{id}/heartbeat`: body `{secret, players, roster}`; response `{ok, blocked_names, banned, kick}`. Servers are dropped after 45 s without one.
 - `POST /api/servers/{id}/admin`: body `{session}`. For an admin address, a pass `{exp, mac}` for that join; otherwise 403.
+- Admin addresses only (otherwise 403): `GET /api/admin` (servers, their players' addresses, and bans), `POST /api/admin/ban` with `{ip, reason, name}`, and `POST /api/admin/unban` with `{ip}`.
+- A banned address gets 403 with the ban message from `/api/servers`.
 - `POST /api/servers/{id}/unregister`: body `{secret}`.
 
 The UDP protocol is described at the top of `rsps/protocol.py`.
@@ -314,7 +327,7 @@ The UDP protocol is described at the top of `rsps/protocol.py`.
 python -m unittest discover -s tests -v
 ```
 
-They run a master, a host and players over loopback, with a UDP echo server standing in for Studio, and cover the tunnel, P2P, relay, passwords, the plugin's API, the master's address handling, and moderation.
+They run a master, a host and players over loopback, with a UDP echo server standing in for Studio, and cover the tunnel, P2P, relay, passwords, the plugin's API, the master's address handling, moderation and bans.
 
 ### Limitations
 

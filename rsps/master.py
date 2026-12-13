@@ -6,7 +6,8 @@
 * UDP relay (optional): forwards tunnel frames between client and host when
   hole punching fails.
 * Moderation (optional, --moderation FILE): blocked names, and admin addresses
-  that may use them and join any server without its password.
+  that may use them and join any server without its password. Admins can ban
+  addresses from hosting and joining (bans.json, next to the moderation file).
 
 Run with:  python rsps.py master --http-port 8780 --udp-port 8781
 """
@@ -121,11 +122,96 @@ class Moderation:
         return P.name_blocked(name, self.blocked)
 
 
+class Bans:
+    """IP bans, kept in a JSON file the master writes (and re-reads when it's edited by hand):
+
+        {"bans": [{"ip": "198.51.100.20", "reason": "griefing", "name": "Someone",
+                   "by": "192.168.1.246", "at": "2026-12-13 02:10"}]}
+
+    Without a file (no --moderation), bans last until the master restarts.
+    """
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else None
+        self.entries: list[dict] = []
+        self._stamp = None
+        self.reload()
+
+    def _file_stamp(self):
+        try:
+            st = self.path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return "missing"
+
+    def reload(self):
+        if not self.path:
+            return
+        stamp = self._file_stamp()
+        if stamp == self._stamp:
+            return
+        self._stamp = stamp
+        if stamp == "missing":
+            self.entries = []
+            return
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+            entries = data.get("bans") if isinstance(data, dict) else None
+            if not isinstance(entries, list):
+                raise ValueError('expected {"bans": [...]}')
+        except (OSError, ValueError) as e:
+            log.warning("can't read bans file %s: %s (keeping the previous bans)", self.path, e)
+            return
+        good = []
+        for b in entries:
+            try:
+                ipaddress.ip_network(str(b["ip"]).strip(), strict=False)
+                good.append({k: str(v)[:200] for k, v in b.items() if k in ("ip", "reason", "name", "by", "at")})
+            except (TypeError, KeyError, ValueError):
+                log.warning("bans: %r isn't a ban with an IP address or range; ignored", b)
+        self.entries = good
+        log.info("bans: %d banned address(es)", len(good))
+
+    def _save(self):
+        if not self.path:
+            return
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"bans": self.entries}, indent=2) + "\n", "utf-8")
+            tmp.replace(self.path)
+            self._stamp = self._file_stamp()
+        except OSError as e:
+            log.warning("can't save bans to %s: %s (the bans apply until the master restarts)", self.path, e)
+
+    def find(self, ip):
+        return P.find_ban(ip, self.entries)
+
+    def add(self, spec: str, reason: str, by: str, name: str = "") -> dict:
+        """Ban an address or range; banning it again replaces its message."""
+        spec = str(ipaddress.ip_network(spec.strip(), strict=False))
+        if spec.endswith("/32") or spec.endswith("/128"):
+            spec = spec.rsplit("/", 1)[0]
+        entry = {"ip": spec, "reason": reason.strip()[:200], "name": name.strip()[:32], "by": by,
+                 "at": time.strftime("%Y-%m-%d %H:%M")}
+        self.entries = [b for b in self.entries if b["ip"] != spec] + [entry]
+        self._save()
+        return entry
+
+    def remove(self, spec: str) -> bool:
+        before = len(self.entries)
+        self.entries = [b for b in self.entries if b["ip"] != spec.strip()]
+        if len(self.entries) != before:
+            self._save()
+            return True
+        return False
+
+
 class MasterState:
     def __init__(self, relay_enabled=True, public_udp_port=None, udp_port=P.MASTER_UDP_PORT, public_ip=None,
                  moderation=None):
         self.lock = threading.Lock()
         self.mod = Moderation(moderation)
+        self.bans = Bans(Path(moderation).with_name("bans.json") if moderation else None)
         # The master's own public address (IP or hostname). Hosts on the master's LAN are
         # only seen by their LAN address; outside players get this address for them instead.
         self.public_ip_spec = public_ip or None
@@ -142,6 +228,9 @@ class MasterState:
         with self.lock:
             if len(self.servers) >= MAX_SERVERS:
                 return 503, {"error": "master is full"}
+            ban = self.bans.find(ip)
+            if ban and not self.mod.is_admin(ip):
+                return 403, {"error": P.ban_message(ban)}
             if sum(1 for s in self.servers.values() if s["public_ip"] == ip) >= MAX_SERVERS_PER_IP:
                 return 429, {"error": "too many servers from this address"}
             host_name = _clip(body.get("host_name"), 32)
@@ -175,6 +264,7 @@ class MasterState:
                 "last_seen": now,
                 "udp_ep": None,
                 "local_eps": [],
+                "roster": [],
             }
             self.servers[sid] = srv
         log.info("registered %s %r from %s", sid, srv["name"], ip)
@@ -202,7 +292,32 @@ class MasterState:
             srv["last_seen"] = time.time()
             if "players" in body:
                 srv["players"] = _int(body.get("players"), 0, 1000, srv["players"])
-        return 200, {"ok": True, "blocked_names": self.mod.blocked}
+            if isinstance(body.get("roster"), list):
+                srv["roster"] = self._roster(srv, body["roster"][:200])
+            kick = [{"s": p["s"], "reason": P.ban_message(ban)} for p in srv["roster"]
+                    if p["ip"] and (ban := self.bans.find(p["ip"])) and not self.mod.is_admin(p["ip"])]
+        return 200, {"ok": True, "blocked_names": self.mod.blocked,
+                     "banned": [{"ip": b["ip"], "reason": b.get("reason", "")} for b in self.bans.entries],
+                     "kick": kick}
+
+    def _roster(self, srv, roster) -> list[dict]:
+        """The host's players, each with the address the master would ban: for P2P and relay
+        players the master's own view of them; otherwise the address the host reports."""
+        out = []
+        for p in roster:
+            if not isinstance(p, dict):
+                continue
+            s = str(p.get("s", ""))[:16]
+            try:
+                sess = self.sessions.get(bytes.fromhex(s))
+            except ValueError:
+                sess = None
+            ip = sess["client_ep"][0] if sess else _clip(p.get("ip"), 64)
+            if ip and not sess and is_lan(ip) and not is_lan(srv["public_ip"]):
+                ip = ""                 # a player on the host's own LAN: no address the master can ban
+            out.append({"s": s, "name": _clip(p.get("name"), 32), "ip": ip,
+                        "via": "relay" if sess and sess["relay"] else "p2p" if sess else _clip(p.get("via"), 8)})
+        return out
 
     def admin_ticket(self, sid: str, body: dict, ip: str) -> tuple[int, dict]:
         """A ticket that lets an admin's session past one server's password and checks."""
@@ -229,6 +344,51 @@ class MasterState:
             del self.servers[sid]
         log.info("unregistered %s", sid)
         return 200, {"ok": True}
+
+    # ---------- admin
+    def admin_view(self, ip) -> tuple[int, dict]:
+        if not self.mod.is_admin(ip):
+            return 403, {"error": "not an admin on this master"}
+        with self.lock:
+            servers = [{"id": s["id"], "name": s["name"], "host_name": s["host_name"], "host_ip": s["public_ip"],
+                        "players": [dict(p) for p in s["roster"]]} for s in self.servers.values()]
+        return 200, {"servers": servers, "bans": list(self.bans.entries), "you": ip}
+
+    def ban(self, body: dict, ip) -> tuple[int, dict]:
+        if not self.mod.is_admin(ip):
+            return 403, {"error": "not an admin on this master"}
+        spec = _clip(body.get("ip"), 64)
+        try:
+            net = ipaddress.ip_network(spec, strict=False)
+        except ValueError:
+            return 400, {"error": f"{spec!r} isn't an IP address or range"}
+        if any(net.overlaps(a) for a in self.mod.admins if a.version == net.version):
+            return 400, {"error": f"{spec} includes an admin address; remove it from admins first"}
+        with self.lock:
+            entry = self.bans.add(spec, _clip(body.get("reason"), 200), ip, _clip(body.get("name"), 32))
+            gone = [sid for sid, s in self.servers.items() if P.ip_matches(s["public_ip"], entry["ip"])]
+            for sid in gone:
+                del self.servers[sid]
+            for key in [k for k, s in self.sessions.items() if P.ip_matches(s["client_ep"][0], entry["ip"])]:
+                del self.sessions[key]
+        log.info("%s banned %s (%s); removed %d server(s)", ip, entry["ip"], entry["reason"] or "no reason", len(gone))
+        return 200, {"ok": True, "ban": entry, "servers_removed": len(gone)}
+
+    def unban(self, body: dict, ip) -> tuple[int, dict]:
+        if not self.mod.is_admin(ip):
+            return 403, {"error": "not an admin on this master"}
+        spec = _clip(body.get("ip"), 64)
+        with self.lock:
+            removed = self.bans.remove(spec)
+        if not removed:
+            return 404, {"error": f"{spec} isn't banned"}
+        log.info("%s unbanned %s", ip, spec)
+        return 200, {"ok": True}
+
+    def banned(self, ip):
+        """The ban covering this viewer, unless they're an admin."""
+        ban = self.bans.find(ip)
+        return ban if ban and not self.mod.is_admin(ip) else None
 
     def refresh_public_ip(self, force=False):
         if not self.public_ip_spec or (not force and time.time() - self._public_ip_at < PUBLIC_IP_REFRESH):
@@ -286,6 +446,7 @@ class MasterState:
     def cleanup(self):
         self.refresh_public_ip()
         self.mod.reload()
+        self.bans.reload()
         now = time.time()
         with self.lock:
             for sid in [k for k, s in self.servers.items() if now - s["last_seen"] > P.SERVER_TTL]:
@@ -336,6 +497,10 @@ class _Handler(BaseHTTPRequestHandler):
                                     "servers": len(self.state.servers),
                                     "relay": self.state.relay_enabled,
                                     "udp_port": self.state.udp_port})
+        if path.startswith("/api/servers") and (ban := self.state.banned(self.client_ip())):
+            return self._send(403, {"error": P.ban_message(ban)})
+        if path == "/api/admin":
+            return self._send(*self.state.admin_view(self.client_ip()))
         if path == "/api/servers":
             return self._send(200, {"servers": self.state.list_servers(self.client_ip()),
                                     "udp_port": self.state.udp_port,
@@ -355,6 +520,10 @@ class _Handler(BaseHTTPRequestHandler):
         parts = path.split("/")
         if path == "/api/servers":
             return self._send(*self.state.register(body, self.client_ip()))
+        if path == "/api/admin/ban":
+            return self._send(*self.state.ban(body, self.client_ip()))
+        if path == "/api/admin/unban":
+            return self._send(*self.state.unban(body, self.client_ip()))
         if len(parts) == 5 and parts[1:3] == ["api", "servers"]:
             if parts[4] == "heartbeat":
                 return self._send(*self.state.heartbeat(parts[3], body))
@@ -418,6 +587,9 @@ class MasterUDP(asyncio.DatagramProtocol):
                 return
             if len(session) != P.SESSION_LEN or mode not in ("p2p", "relay"):
                 return self.send({"t": "error", "msg": "bad connect request"}, addr)
+            ban = st.banned(addr[0])
+            if ban:
+                return self.send({"t": "error", "msg": P.ban_message(ban)}, addr)
             with st.lock:
                 srv = st.servers.get(str(msg.get("id")))
                 if not srv:

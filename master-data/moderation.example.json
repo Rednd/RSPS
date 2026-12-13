@@ -3,7 +3,8 @@
     "RSPS master moderation. master-start.sh uses master-data/moderation.json; the master re-reads it within 5 seconds of a save.",
     "blocked_names: nobody but admins may play or host under these names. Case, spaces and symbols are ignored, and * matches anything: \"*admin*\" blocks SuperAdmin1.",
     "admins: IP addresses or ranges as the master sees them. A player on the master's own network is seen by their LAN address (e.g. 192.168.1.50, or 192.168.1.0/24 for the whole network).",
-    "Admins may use blocked names, and join any server on this master without its password, even when it's full."
+    "Admins may use blocked names, and join any server on this master without its password, even when it's full.",
+    "Bans made from the launcher's Admin tab are kept in bans.json, next to this file."
   ],
   "blocked_names": [],
   "admins": []

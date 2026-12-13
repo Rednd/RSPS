@@ -11,7 +11,8 @@
 #
 # Moderation (blocked names, admin IPs): edit master-data/moderation.json, created
 # from master-data/moderation.example.json on the first run. The master re-reads it
-# within 5 seconds of a save; no restart needed.
+# within 5 seconds of a save; no restart needed. Bans made from the launcher's Admin
+# tab are saved in master-data/bans.json.
 #
 # Environment overrides: HTTP_PORT (8780), UDP_PORT (8781).
 # Firewall: open UDP $UDP_PORT, plus TCP 80+443 with --domain or TCP $HTTP_PORT without.
@@ -42,7 +43,7 @@ while [ $# -gt 0 ]; do
 		break
 		;;
 	-h | --help)
-		sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -62,14 +63,14 @@ docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NET
 echo "==> (re)starting $NAME"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
-# moderation file: the folder is mounted (not the file) so edits show up in the container
+# moderation and bans: the folder is mounted (not the files) so edits show up in the
+# container, and the master runs as you so it can save bans.json there
 DATA="$PWD/master-data"
 mkdir -p "$DATA"
 if [ ! -e "$DATA/moderation.json" ]; then
 	cp "$DATA/moderation.example.json" "$DATA/moderation.json"
 	echo "==> created $DATA/moderation.json (blocked names, admin IPs)"
 fi
-chmod a+rx "$DATA" && chmod a+r "$DATA/moderation.json" # the container runs as nobody
 
 ARGS=(--public-udp-port "$UDP_PORT" --moderation /data/moderation.json)
 PORTS=(-p "$UDP_PORT:8781/udp")
@@ -80,7 +81,7 @@ else
 fi
 
 docker run -d --name "$NAME" --network "$NETWORK" --restart unless-stopped \
-	-v "$DATA:/data:ro" "${PORTS[@]}" "$IMAGE" "${ARGS[@]}" "${EXTRA[@]}" >/dev/null
+	--user "$(id -u):$(id -g)" -v "$DATA:/data" "${PORTS[@]}" "$IMAGE" "${ARGS[@]}" "${EXTRA[@]}" >/dev/null
 
 if [ -n "$DOMAIN" ]; then
 	echo "==> (re)starting $CADDY for https://$DOMAIN"
