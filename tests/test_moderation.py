@@ -136,6 +136,64 @@ class NickCheck(unittest.TestCase):
         self.assertTrue(t.name_allowed(player.session.hex(), "Someone"))
 
 
+class FakeTransport:
+    def __init__(self):
+        self.sent = []
+
+    def sendto(self, data, addr):
+        self.sent.append((P.parse_frame(data), addr))
+
+    def close(self):
+        pass
+
+
+class LanPlayers(unittest.IsolatedAsyncioTestCase):
+    """Players on the host's own network skip the password, but not reserved names."""
+
+    MASTER = ("192.168.1.148", 8781)    # a master on the same LAN, relaying outsiders
+
+    async def asyncSetUp(self):
+        self.t = HostTunnel(password="hunter2", studio_port=1)
+        self.t.transport = FakeTransport()
+        self.t.blocked_names = ["rednd"]
+        self.t.master_ep, self.t.secret = self.MASTER, "s"
+
+    async def asyncTearDown(self):
+        await asyncio.sleep(0.05)           # let accepted players' upstreams open, then close them
+        self.t.close()
+
+    def hello(self, name, addr, mode=None, password=""):
+        sid = os.urandom(P.SESSION_LEN)
+        auth = P.auth_token(password, sid) if password else ""
+        s = None
+        if mode:
+            s = self.t.sessions[sid] = HostSession(sid, mode)
+        self.t._on_hello(sid, s, json.dumps({"name": name, "auth": auth}).encode(), addr)
+        rejects = [P.jpayload(f[2]).get("reason") for f, _ in self.t.transport.sent
+                   if f and f[0] == P.T_REJECT and f[1] == sid]
+        return rejects[0] if rejects else None
+
+    async def test_lan_player_needs_no_password(self):
+        self.assertIsNone(self.hello("Friend", ("192.168.1.50", 5000)))
+        self.assertIsNone(self.hello("Friend", ("10.0.0.7", 5000), mode="p2p"))
+
+    async def test_reserved_name_still_refused_on_lan(self):
+        self.assertIn("reserved", self.hello("Rednd", ("192.168.1.50", 5000)))
+
+    async def test_outsiders_and_relay_need_the_password(self):
+        self.assertEqual(self.hello("Friend", ("8.8.8.8", 5000)), "wrong password")
+        self.assertEqual(self.hello("Friend", ("100.70.1.1", 5000)), "wrong password")      # CGNAT
+        self.assertEqual(self.hello("Friend", self.MASTER), "wrong password")             # relayed, early
+        self.assertEqual(self.hello("Friend", self.MASTER, mode="relay"), "wrong password")
+        self.assertIsNone(self.hello("Friend", ("8.8.8.8", 5000), password="hunter2"))
+
+    async def test_admin_may_use_reserved_name_on_lan(self):
+        sid = os.urandom(P.SESSION_LEN)
+        hello = {"name": "Rednd", "admin": P.admin_ticket("s", sid.hex())}
+        self.t._on_hello(sid, None, json.dumps(hello).encode(), ("192.168.1.50", 5000))
+        self.assertFalse(self.t.transport.sent)
+
+
 class Joins(unittest.IsolatedAsyncioTestCase):
     """A password-protected, one-player server on a master that lists 127.0.0.1 as an admin."""
 
