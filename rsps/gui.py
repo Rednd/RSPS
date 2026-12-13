@@ -225,6 +225,10 @@ class App:
             target = JoinTarget(s["address"], s.get("studio_port", self.cfg["studio_port"]),
                                 s.get("tunnel_port", self.cfg["tunnel_port"]), name=s.get("name", ""),
                                 password_required=bool(s.get("password")))
+            # the same server on the master: its admins get their pass for this LAN join too
+            listed = self.servers.get(f"m:{s.get('server_id')}")
+            if listed and listed.get("admin"):
+                target.server_id, target.admin, target.password_required = listed["id"], True, False
             if mode == "auto":
                 mode = "tunnel"  # carries your name/password; 'direct' bypasses RSPS entirely
         else:

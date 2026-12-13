@@ -192,6 +192,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
         if opts.allow_relay:
             modes.append("relay")
 
+        info_ref = {}
         if opts.use_lan:
             info_ref = {"name": opts.name, "place": place_name, "password": bool(opts.password),
                         "studio_port": opts.studio_port, "tunnel_port": opts.tunnel_port,
@@ -208,6 +209,8 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             master_ep = await asyncio.to_thread(resolve_udp, api.host, int(r["udp_port"]))
             tunnel.set_master(master_ep, r["id"], r["secret"])
             tunnel.blocked_names = r.get("blocked_names") or []
+            # LAN players look this id up on the master, so its admins can join from the LAN list too
+            info_ref["server_id"] = r["id"]
             log(f"advertised on master as id {r['id']} (public IP {r['your_ip']}); "
                 f"players can run: rsps join {r['id']}")
             return r
