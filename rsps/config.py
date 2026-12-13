@@ -50,6 +50,8 @@ DEFAULTS = {
     "client_local_port": P.CLIENT_LOCAL_PORT,
     "lan_port": P.LAN_PORT,
     "companion_port": 53643,   # TCP, 127.0.0.1 only: host API for the RSPS Studio plugin
+    # the GUI's Host tab as last used to start hosting (place, name, password, checkboxes, ...)
+    "host_last": {},
 }
 
 
@@ -109,6 +111,11 @@ def parse_value(key: str, raw: str):
         return None if default is None or isinstance(default, list) else default
     if isinstance(default, int):
         return int(raw)
+    if isinstance(default, dict):
+        val = json.loads(raw)
+        if not isinstance(val, dict):
+            raise ValueError(f"{key} must be a JSON object")
+        return val
     if isinstance(default, list) or key == "studio_command":
         val = json.loads(raw)
         if not (isinstance(val, list) and all(isinstance(x, str) for x in val)):
