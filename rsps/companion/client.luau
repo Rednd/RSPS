@@ -1,6 +1,7 @@
 --!strict
 -- RSPS companion (client side): sends chat through the server relay and shows
--- relayed messages in the normal chat window and as bubbles.
+-- relayed messages in the normal chat window and as bubbles. Also shows RSPS names
+-- in place of Studio's Player1, Player2, ... in the game's own text (see below).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -40,6 +41,20 @@ local function prefix(name: string): string
 	return ('<font color="%s"><b>%s</b></font>'):format(colorFor(name), escape(name))
 end
 
+-- Studio names every player Player1, Player2, ..., and no script (not even the RSPS plugin)
+-- may rename a Player, so a game's own chat, leaderboards and name tags show those names.
+-- This swaps them for RSPS names in the text this player sees. Whole words only: Player1
+-- inside Player10 or xPlayer1 is left alone. Display only: the game's data is untouched.
+local rsps: { [string]: string } = {}   -- Studio name -> RSPS name
+local function swapNames(text: string): string
+	if not text:find("Player%d") then
+		return text
+	end
+	return (text:gsub("%f[%w]Player%d+%f[%W]", function(w)
+		return rsps[w]
+	end))
+end
+
 local general: TextChannel? = nil
 task.spawn(function()
 	general = TextChatService:WaitForChild("TextChannels"):WaitForChild("RBXGeneral") :: TextChannel
@@ -75,14 +90,23 @@ end)
 
 -- Studio shows the sender's own message locally right away (it is never delivered).
 -- Show that copy under the RSPS name; the relayed copy is skipped for the sender.
+-- Messages a game posts to the chat get RSPS names too.
 TextChatService.OnIncomingMessage = function(message: TextChatMessage)
+	local props: TextChatMessageProperties? = nil
 	local source = message.TextSource
 	if source and source.UserId == localPlayer.UserId then
-		local props = Instance.new("TextChatMessageProperties")
+		props = Instance.new("TextChatMessageProperties")
 		props.PrefixText = prefix(nameOf(localPlayer)) .. ":"
-		return props
+	elseif message.PrefixText and swapNames(message.PrefixText) ~= message.PrefixText then
+		props = Instance.new("TextChatMessageProperties")
+		props.PrefixText = swapNames(message.PrefixText)
 	end
-	return nil
+	local text = message.Text or ""
+	if swapNames(text) ~= text then
+		props = props or Instance.new("TextChatMessageProperties")
+		props.Text = swapNames(text)
+	end
+	return props
 end
 
 -- Incoming relayed messages.
@@ -252,6 +276,65 @@ Players.PlayerAdded:Connect(watch)
 Players.PlayerRemoving:Connect(markDirty)
 for _, p in Players:GetPlayers() do
 	watch(p)
+end
+
+-- Game text: labels and buttons in this player's UI and in the world (name tags, signs).
+-- Text boxes are left alone, so nothing a player types gets changed.
+local raw = setmetatable({}, { __mode = "k" }) :: { [Instance]: string }   -- the game's own text
+local shown = setmetatable({}, { __mode = "k" }) :: { [Instance]: string } -- what we put there
+
+local function fixText(obj: any)
+	local t = obj.Text
+	if t ~= shown[obj] then
+		raw[obj] = t -- the game set it
+	end
+	local new = swapNames(raw[obj])
+	if new ~= t then
+		shown[obj] = new
+		obj.Text = new
+	end
+end
+
+local function hookText(obj: Instance)
+	if raw[obj] == nil and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
+		raw[obj] = (obj :: any).Text
+		obj:GetPropertyChangedSignal("Text"):Connect(function()
+			fixText(obj)
+		end)
+		fixText(obj)
+	end
+end
+
+local function refreshNames()
+	table.clear(rsps)
+	for _, p in Players:GetPlayers() do
+		local n = p:GetAttribute("RSPSName")
+		if type(n) == "string" and n ~= "" and n ~= p.Name then
+			rsps[p.Name] = n
+		end
+	end
+	for obj in raw do
+		fixText(obj)
+	end
+end
+
+local function watchNames(p: Player)
+	p:GetAttributeChangedSignal("RSPSName"):Connect(refreshNames)
+	refreshNames()
+end
+Players.PlayerAdded:Connect(watchNames)
+Players.PlayerRemoving:Connect(function()
+	task.defer(refreshNames)
+end)
+for _, p in Players:GetPlayers() do
+	watchNames(p)
+end
+
+for _, root in { localPlayer:WaitForChild("PlayerGui"), workspace } do
+	root.DescendantAdded:Connect(hookText)
+	for _, d in root:GetDescendants() do
+		hookText(d)
+	end
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
