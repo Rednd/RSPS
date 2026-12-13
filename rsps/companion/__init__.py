@@ -21,6 +21,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape
 
+from .. import protocol as P
+
 HERE = Path(__file__).resolve().parent
 PLUGIN_FILE = "RSPSCompanion.rbxmx"
 LEGACY_PLUGIN_FILES = ("RSPCompanion.rbxmx",)  # from before the rename to RSPS
@@ -156,6 +158,10 @@ class CompanionAPI:
             if isinstance(ev.get("p"), dict):
                 self.tunnel.update_positions(ev["p"])
             return 200, {"ok": True}
+        if url.path == "/rsps/colors":
+            # custom name colors from the master's admins, by name as moderation compares names
+            return 200, {"colors": [[P.name_key(c.get("name", "")), c.get("color", "")]
+                                    for c in self.tunnel.name_colors if isinstance(c, dict)]}
         if url.path == "/rsps/name_ok":
             q = parse_qs(url.query)
             return 200, {"ok": self.tunnel.name_allowed(q.get("token", [""])[0], q.get("name", [""])[0][:64])}

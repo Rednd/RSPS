@@ -3,6 +3,7 @@ __pycache__/
 # the master's moderation file (deploy/master-start.sh)
 /master-data/moderation.json
 /master-data/bans.json*
+/master-data/name_colors.json*
 # portable Python downloaded by the run-* launchers
 /python/
 /.python-download/

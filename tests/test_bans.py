@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from rsps import protocol as P  # noqa: E402
-from rsps.master import Bans, MasterState, run_master  # noqa: E402
+from rsps import companion  # noqa: E402
+from rsps.master import Bans, MasterState, NameColors, run_master  # noqa: E402
 from rsps.services import MasterAPI, MasterError  # noqa: E402
 from rsps.tunnel import HostSession, HostTunnel  # noqa: E402
 
@@ -102,6 +103,38 @@ class Master(TempDir):
         self.assertEqual(hb["banned"], [{"ip": PLAYER, "reason": "cheating"}])
 
 
+class Colors(TempDir):
+    def setUp(self):
+        super().setUp()
+        self.st = MasterState(moderation=self.path / "moderation.json")
+
+    def test_rules(self):
+        self.assertEqual(self.st.set_color({"name": "Rednd", "color": "#FF0000"}, PLAYER)[0], 403)
+        self.assertEqual(self.st.set_color({"name": "Rednd", "color": "red"}, ADMIN)[0], 400)
+        self.assertEqual(self.st.set_color({"name": "", "color": "#FF0000"}, ADMIN)[0], 400)
+        self.assertEqual(self.st.set_color({"name": "Rednd", "color": ""}, ADMIN)[0], 404)
+
+    def test_set_replace_remove_persist(self):
+        self.st.set_color({"name": "Rednd", "color": "#ff4040"}, ADMIN)
+        self.st.set_color({"name": "r e d n d", "color": "Rainbow"}, ADMIN)    # same name: replaced
+        self.st.set_color({"name": "Sky", "color": "#38f"}, ADMIN)
+        _, reg = self.st.register({"name": "x"}, OTHER)
+        _, hb = self.st.heartbeat(reg["id"], {"secret": reg["secret"]})
+        self.assertEqual(hb["name_colors"], [{"name": "r e d n d", "color": "rainbow"},
+                                             {"name": "Sky", "color": "#3388FF"}])
+        self.assertEqual(self.st.admin_view(ADMIN)[1]["name_colors"], hb["name_colors"])
+        self.assertEqual(len(NameColors(self.path / "name_colors.json").entries), 2)
+        self.assertEqual(self.st.set_color({"name": "SKY", "color": ""}, ADMIN)[0], 200)
+        self.assertEqual([c["name"] for c in NameColors(self.path / "name_colors.json").entries], ["r e d n d"])
+
+    def test_plugin_gets_colors_by_name_key(self):
+        class Tunnel:
+            name_colors = [{"name": "Red Nd", "color": "#FF4040"}, {"name": "Sky", "color": "rainbow"}]
+        api = companion.CompanionAPI(Tunnel(), 53640, True, lambda m: None)
+        self.assertEqual(api._route("GET", "/rsps/colors", b""),
+                         (200, {"colors": [["rednd", "#FF4040"], ["sky", "rainbow"]]}))
+
+
 class Host(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.t = HostTunnel(studio_port=1)
@@ -164,6 +197,11 @@ class Http(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(self.api.ban, "127.0.0.1", "")
         await asyncio.to_thread(self.api.unban, PLAYER)
         self.assertEqual((await asyncio.to_thread(self.api.admin_view))["bans"], [])
+        await asyncio.to_thread(self.api.set_color, "Rednd", "#ff4040")
+        self.assertEqual((await asyncio.to_thread(self.api.admin_view))["name_colors"],
+                         [{"name": "Rednd", "color": "#FF4040"}])
+        with self.assertRaisesRegex(MasterError, "isn't a color"):
+            await asyncio.to_thread(self.api.set_color, "Rednd", "blue")
 
     async def test_not_admin(self):
         await self.start([])
@@ -171,6 +209,8 @@ class Http(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(self.api.admin_view)
         with self.assertRaisesRegex(MasterError, "not an admin"):
             await asyncio.to_thread(self.api.ban, PLAYER, "")
+        with self.assertRaisesRegex(MasterError, "not an admin"):
+            await asyncio.to_thread(self.api.set_color, "Rednd", "#FF0000")
 
     async def test_banned_viewer(self):
         await self.start([], [{"ip": "127.0.0.1", "reason": "go away"}])

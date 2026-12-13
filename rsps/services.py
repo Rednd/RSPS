@@ -108,6 +108,12 @@ class MasterAPI:
             raise MasterError(data.get("error", f"HTTP {code}"))
         return data
 
+    def set_color(self, name, color):
+        """Give a name a color ("#RRGGBB" or "rainbow"); an empty color removes it."""
+        code, data = _http("POST", f"{self.url}/api/admin/color", {"name": name, "color": color})
+        if code != 200:
+            raise MasterError(data.get("error", f"HTTP {code}"))
+
     def unban(self, ip):
         code, data = _http("POST", f"{self.url}/api/admin/unban", {"ip": ip})
         if code != 200:
@@ -249,6 +255,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
                             continue
                         tunnel.blocked_names = hb.get("blocked_names") or []
                         tunnel.banned = hb.get("banned") or []
+                        tunnel.name_colors = hb.get("name_colors") or []
                         for k in hb.get("kick") or []:
                             tunnel.kick(k.get("s"), k.get("reason") or "banned from this master server")
                 except MasterError as e:
