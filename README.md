@@ -99,6 +99,7 @@ Studio's local servers don't deliver chat (messages reach the server but never a
 
 - **Chat** is relayed through the server, shown in the chat window and as speech bubbles, and copied into the host's log.
 - **Names:** each player shows up with their RSPS name (`player_name`, or `rsps join --as NAME`) above their character, in chat, and in a replacement player list (Tab toggles it). `/nick <name>` renames you in-game.
+- **The game's own text:** no script can rename a Studio player (Studio refuses even the plugin), so a game's own chat, leaderboards and name tags would say `Player1`. The companion swaps those for RSPS names in what each player sees: labels and buttons in the game's UI, name tags and signs in the world, and messages the game posts to the chat. Only whole words change (`Player10` isn't touched when renaming `Player1`), text boxes are left alone, and it's display only, so the game's scripts and data still see `Player1`.
 - **Leaving:** when a player clicks *Leave*, they disappear from the server within about a second, instead of their character lingering until Studio's connection times out.
 
 **Only the host needs the plugin.** In each Studio server it asks the local RSPS host (over HTTP on `127.0.0.1:53643`) whether this is an RSPS-hosted server. If it is, it adds the chat and name scripts at runtime. In every other Studio session (editing, your own play tests) it does nothing, and your place files are never modified.
