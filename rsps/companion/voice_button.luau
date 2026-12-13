@@ -290,9 +290,18 @@ place()
 
 -- Mic icons above other players in voice chat -----------------------------------
 -- Their RSPSVoice / RSPSMic attributes replicate to everyone: the same icons as the
--- mic button, on a small dark circle above the head.
+-- mic button, on a small dark circle above the head. The icon only shows while they're
+-- being heard (RSPSMic above 0, which already takes their mic sensitivity into account)
+-- and hides once they've gone quiet. Muting while talking shows the muted mic briefly
+-- before it hides; muting while already hidden shows nothing.
+
+local QUIET_HOLD = 0.25 -- seconds the icon stays after their level drops to 0
+local MUTE_SHOW = 1.5 -- seconds the muted mic shows after muting mid-speech
 
 local heads: { [Player]: BillboardGui } = {}
+-- per player: when they were last heard, and until when the muted mic shows
+local lastHeard: { [Player]: number } = {}
+local mutedUntil: { [Player]: number } = {}
 
 local function headIcon(p: Player): BillboardGui
 	local b = heads[p]
@@ -302,6 +311,7 @@ local function headIcon(p: Player): BillboardGui
 	b = Instance.new("BillboardGui")
 	b.Name = "RSPSVoiceHead"
 	b.ResetOnSpawn = false
+	b.Enabled = false
 	b.Size = UDim2.fromOffset(30, 30)
 	b.StudsOffsetWorldSpace = Vector3.new(0, 2.6, 0)
 	b.LightInfluence = 0
@@ -334,6 +344,8 @@ local function dropHead(p: Player)
 		b:Destroy()
 		heads[p] = nil
 	end
+	lastHeard[p] = nil
+	mutedUntil[p] = nil
 end
 
 Players.PlayerRemoving:Connect(dropHead)
@@ -356,11 +368,31 @@ task.spawn(function()
 			if b.Adornee ~= head then
 				b.Adornee = head
 			end
+			local now = os.clock()
 			local level = p:GetAttribute("RSPSMic")
+			level = if type(level) == "number" then level else 0
+			local show, want = false, ICON_MUTED
+			if state == "live" then
+				mutedUntil[p] = nil
+				if level > 0 then
+					lastHeard[p] = now
+				end
+				show = lastHeard[p] ~= nil and now - lastHeard[p] < QUIET_HOLD
+				want = liveIcon(level)
+			else
+				-- just muted: show it briefly only if the icon was up (they were talking)
+				if mutedUntil[p] == nil then
+					mutedUntil[p] = if b.Enabled then now + MUTE_SHOW else 0
+				end
+				lastHeard[p] = nil
+				show = now < (mutedUntil[p] :: number)
+			end
 			local img = b:FindFirstChild("Icon", true) :: ImageLabel
-			local want = if state == "muted" then ICON_MUTED else liveIcon(if type(level) == "number" then level else 0)
 			if img.Image ~= want then
 				img.Image = want
+			end
+			if b.Enabled ~= show then
+				b.Enabled = show
 			end
 		end
 	end
