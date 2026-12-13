@@ -51,8 +51,10 @@ class App:
         self.servers: dict[str, dict] = {}
 
         root.title("RSPS - Roblox Studio private servers")
-        root.geometry("900x640")
-        root.minsize(760, 520)
+        # big enough that every tab's buttons show, but never taller than the screen
+        height = min(800, root.winfo_screenheight() - 80)
+        root.geometry(f"1000x{height}")
+        root.minsize(820, min(660, height))
 
         pane = ttk.PanedWindow(root, orient="vertical")
         pane.pack(fill="both", expand=True, padx=6, pady=6)
