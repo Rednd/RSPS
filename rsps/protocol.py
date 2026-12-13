@@ -25,6 +25,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import hmac
+import ipaddress
 import json
 import socket
 import time
@@ -141,6 +142,18 @@ def name_blocked(name: str, patterns) -> bool:
     """True if `name` matches a blocked-name pattern (patterns in name_key form)."""
     key = name_key(name).replace("*", "")
     return bool(key) and any(fnmatch.fnmatchcase(key, p) for p in patterns if isinstance(p, str) and p)
+
+
+def is_home_lan(ip) -> bool:
+    """A private-network address (192.168.x, 10.x, 172.16-31.x, fe80::). Not loopback, and not
+    CGNAT (100.64.0.0/10), which is shared with strangers on the same ISP."""
+    try:
+        a = ipaddress.ip_address(str(ip).split("%")[0])
+    except ValueError:
+        return False
+    if a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return (a.is_private or a.is_link_local) and not a.is_loopback
 
 
 def local_ips() -> list[str]:

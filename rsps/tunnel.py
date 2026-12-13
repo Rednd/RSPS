@@ -50,6 +50,7 @@ class HostSession:
         self.first_data = 0.0      # when Studio traffic first flowed (join order)
         self.name_claimed = False
         self.admin = False         # joined with the master's admin ticket
+        self.lan = False           # joined straight from the host's own network (no password)
 
 
 class HostTunnel(asyncio.DatagramProtocol):
@@ -233,10 +234,11 @@ class HostTunnel(asyncio.DatagramProtocol):
         name = str(hello.get("name") or "")[:32]
         # the master's admins skip the password, blocked-name and server-full checks
         admin = P.check_admin_ticket(self.secret, sid, hello.get("admin"))
+        lan = self._from_lan(s, addr)
         reason = None
         if admin:
             pass
-        elif not P.check_auth(self.password, sid, hello.get("auth")):
+        elif not lan and not P.check_auth(self.password, sid, hello.get("auth")):
             reason = "wrong password"
         elif P.name_blocked(name, self.blocked_names):
             reason = f"the name {name!r} is reserved on this master server; pick another name"
@@ -254,11 +256,22 @@ class HostTunnel(asyncio.DatagramProtocol):
         s.last = time.time()
         s.name = name
         s.admin = admin
+        s.lan = lan and bool(self.password)
         if s.upstream is not None:
             self._send_accept(s)
         elif not s.opening:
             s.opening = True
             asyncio.create_task(self._open_upstream(s))
+
+    def _from_lan(self, s, addr) -> bool:
+        """Did this hello come straight from a player on the host's own network? Players there
+        join without the password. Relayed hellos come from the master's address (which can
+        itself be on the LAN), so they never count."""
+        if s is not None and s.mode == "relay":
+            return False
+        if self.master_ep and addr[0] == self.master_ep[0]:
+            return False
+        return P.is_home_lan(addr[0])
 
     async def _open_upstream(self, s: HostSession):
         loop = asyncio.get_running_loop()
@@ -275,7 +288,8 @@ class HostTunnel(asyncio.DatagramProtocol):
             return
         s.authed = True
         via = "relay" if s.reply_addr == self.master_ep else f"{s.reply_addr[0]}:{s.reply_addr[1]}"
-        admin = " as a master admin (password and name checks skipped)" if s.admin else ""
+        admin = (" as a master admin (password and name checks skipped)" if s.admin
+                 else " from the LAN (no password needed)" if s.lan else "")
         self.log(f"player {s.name or '?'} joined via {s.mode} ({via}){admin}; {self.player_count} connected")
         self._send_accept(s)
 

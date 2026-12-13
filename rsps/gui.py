@@ -202,7 +202,7 @@ class App:
         if s["source"] == "lan":
             target = JoinTarget(s["address"], s.get("studio_port", self.cfg["studio_port"]),
                                 s.get("tunnel_port", self.cfg["tunnel_port"]), name=s.get("name", ""),
-                                password_required=bool(s.get("password")))
+                                password_required=False)   # hosts let their own LAN in without it
             # the same server on the master: its admins get their pass for this LAN join too
             listed = self.servers.get(f"m:{s.get('server_id')}")
             if listed and listed.get("admin"):

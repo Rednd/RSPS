@@ -77,7 +77,7 @@ RSPS starts a Studio server for your place, connects it to its tunnel, and lists
 
 **Don't forward Studio's port, UDP 53640.** Anyone could connect straight to it and skip RSPS: no password check, no name, no chat. Only forward it for an open server where that doesn't matter.
 
-**Passwords** are checked by your tunnel with an HMAC challenge, so the password itself is never sent.
+**Passwords** are checked by your tunnel with an HMAC challenge, so the password itself is never sent. **Players on your own network don't need it:** anyone joining straight from your LAN (private addresses like `192.168.x.x`) gets in without the password, and your log says `joined … from the LAN (no password needed)`. Reserved names on the master still apply to them. Joins relayed through the master never count as LAN, even when the master is on your network.
 
 ### Connection modes
 
