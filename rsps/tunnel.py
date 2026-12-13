@@ -54,6 +54,8 @@ class HostSession:
         self.voice_muted = None    # mic state the player's launcher reports (None: unknown/old launcher)
         self.mic_level = 0         # how loud the audio they're sending is, 0-100, for their mic icon
         self.mute_request = None   # (wanted state, give up at) while asking the launcher to (un)mute
+        self.voice_settings = None # {"sens": 1-10, "vol": percent} the launcher reports
+        self.settings_request = None   # ({"sens"/"vol": wanted}, give up at), from the in-game panel
         self.admin = False         # joined with the master's admin ticket
         self.lan = False           # joined straight from the host's own network (no password)
 
@@ -207,6 +209,8 @@ class HostTunnel(asyncio.DatagramProtocol):
             for s in list(self.sessions.values()):
                 if s.mute_request:
                     self._push_mute(s, now)
+                if s.settings_request:
+                    self._push_settings(s, now)
                 if not s.authed and s.punch_until > now:
                     for ep in s.punch_targets:
                         self.transport.sendto(P.frame(P.T_PUNCH, s.session), ep)
@@ -269,6 +273,12 @@ class HostTunnel(asyncio.DatagramProtocol):
                 mic = report.get("mic")
                 if isinstance(mic, int):
                     s.mic_level = max(0, min(100, mic))
+                sens, vol = report.get("sens"), report.get("vol")
+                if isinstance(sens, int) and isinstance(vol, int):
+                    s.voice_settings = {"sens": sens, "vol": vol}
+                    if s.settings_request and all(s.voice_settings.get(k) == v
+                                                  for k, v in s.settings_request[0].items()):
+                        s.settings_request = None
         elif ftype == P.T_VOICE:
             if self.voice and s.voice:
                 s.reply_addr = addr
@@ -299,6 +309,47 @@ class HostTunnel(asyncio.DatagramProtocol):
         """How loud each named voice player's outgoing audio is (0-100), by token."""
         return {s.session.hex(): (0 if s.voice_muted else s.mic_level) for s in self.sessions.values()
                 if s.authed and s.voice and s.name_claimed and s.voice_muted is not None}
+
+    def voice_settings(self) -> dict[str, list[int]]:
+        """[sensitivity 1-10, volume %] of each named voice player whose launcher reports them,
+        by token. While a change from the in-game panel is on its way, report the new values."""
+        out = {}
+        for s in self.sessions.values():
+            if s.authed and s.voice and s.name_claimed and s.voice_settings:
+                cur = {**s.voice_settings, **(s.settings_request[0] if s.settings_request else {})}
+                out[s.session.hex()] = [cur["sens"], cur["vol"]]
+        return out
+
+    def set_voice_settings(self, token: str, wanted: dict):
+        """Ask a player's launcher to change its mic sensitivity ("sens", 1-10) and/or voice
+        volume ("vol", percent), from the in-game panel. Returns [sens, vol] as they'll be, or None
+        if that player isn't in voice chat (or their launcher can't change them)."""
+        from . import voice as V
+        s = next((s for s in self.sessions.values() if s.session.hex() == token), None)
+        if not s or not s.authed or not s.voice or not s.voice_settings or not self.voice:
+            return None
+        clean = {}
+        try:
+            if "sens" in wanted:
+                clean["sens"] = max(1, min(len(V.SENSITIVITY), int(wanted["sens"])))
+            if "vol" in wanted:
+                clean["vol"] = V.clean_volume(wanted["vol"])
+        except (TypeError, ValueError):
+            return None
+        if not clean:
+            return None
+        pending = s.settings_request[0] if s.settings_request else {}
+        s.settings_request = ({**pending, **clean}, time.time() + 5)
+        self._push_settings(s, time.time())
+        cur = {**s.voice_settings, **s.settings_request[0]}
+        return [cur["sens"], cur["vol"]]
+
+    def _push_settings(self, s: HostSession, now: float):
+        wanted, until = s.settings_request
+        if now > until:
+            s.settings_request = None
+        elif s.reply_addr and self.transport:
+            self.transport.sendto(P.jframe(P.T_KEEPALIVE, s.session, {"set_voice": wanted}), s.reply_addr)
 
     def toggle_mute(self, token: str):
         """Ask a player's launcher to flip its mic mute (from the in-game button).
@@ -432,6 +483,7 @@ class ClientTunnel:
         self.voice_control = None       # voice.VoiceControl while voice runs; the host can (un)mute it
         self._reported_mute = None
         self._reported_mic = 0
+        self._reported_settings = None
         self._loop = None
         self.password = password or ""
         self.name = name
@@ -571,8 +623,10 @@ class ClientTunnel:
         ctl = self.voice_control
         if ctl is not None:
             self._reported_mute, self._reported_mic = bool(ctl.muted), self._mic_level()
+            self._reported_settings = ctl.settings()
             self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session,
-                                        {"muted": self._reported_mute, "mic": self._reported_mic}),
+                                        {"muted": self._reported_mute, "mic": self._reported_mic,
+                                         **self._reported_settings}),
                                self.remote_addr)
         else:
             self.remote.sendto(P.frame(P.T_KEEPALIVE, self.session), self.remote_addr)
@@ -589,7 +643,8 @@ class ClientTunnel:
                 break
             ctl = self.voice_control
             changed = ctl is not None and (bool(ctl.muted) != self._reported_mute
-                                           or self._mic_level() != self._reported_mic)
+                                           or self._mic_level() != self._reported_mic
+                                           or ctl.settings() != self._reported_settings)
             if time.time() >= next_keepalive or changed:
                 next_keepalive = time.time() + P.KEEPALIVE_INTERVAL
                 self._send_keepalive()
@@ -644,12 +699,20 @@ class ClientTunnel:
         elif ftype == P.T_VOICE and self.on_voice:
             self.on_voice(payload)
         elif ftype == P.T_KEEPALIVE and payload and self.voice_control is not None:
-            wanted = P.jpayload(payload).get("set_mute")
+            ask = P.jpayload(payload)
+            wanted = ask.get("set_mute")
             if isinstance(wanted, bool):
                 if bool(self.voice_control.muted) != wanted:
                     self.voice_control.muted = wanted
                     self.log("mic " + ("muted" if wanted else "unmuted") + " from the in-game button")
                 self._send_keepalive()   # confirms the new state to the host
+            settings = ask.get("set_voice")
+            if isinstance(settings, dict):
+                if self.voice_control.apply(settings):
+                    now = self.voice_control.settings()
+                    self.log(f"voice settings from the in-game panel: mic sensitivity {now['sens']}/10,"
+                             f" volume {now['vol']}%")
+                self._send_keepalive()
 
     def send_voice(self, payload: bytes):
         """Send one voice packet to the host. Safe to call from any thread."""

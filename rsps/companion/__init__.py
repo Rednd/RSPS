@@ -158,7 +158,8 @@ class CompanionAPI:
             if isinstance(ev.get("p"), dict):
                 self.tunnel.update_positions(ev["p"])
             # polled 4 times a second: each voice player's mic state and level, for their mic button
-            return 200, {"ok": True, "voice": self.tunnel.voice_states(), "mic": self.tunnel.mic_levels()}
+            return 200, {"ok": True, "voice": self.tunnel.voice_states(), "mic": self.tunnel.mic_levels(),
+                         "settings": self.tunnel.voice_settings()}
         if url.path == "/rsps/colors":
             # custom name colors from the master's admins, by name as moderation compares names
             return 200, {"colors": [[P.name_key(c.get("name", "")), c.get("color", "")]
@@ -175,6 +176,16 @@ class CompanionAPI:
                 ev = {}
             muted = self.tunnel.toggle_mute(str(ev.get("token", ""))[:64])
             return 200, {"muted": muted}
+        if url.path == "/rsps/voice_settings" and method == "POST":
+            # the in-game voice panel: {token, sens?, vol?}
+            try:
+                ev = json.loads(body or b"{}")
+            except ValueError:
+                ev = {}
+            if not isinstance(ev, dict):
+                ev = {}
+            wanted = {k: ev[k] for k in ("sens", "vol") if k in ev}
+            return 200, {"settings": self.tunnel.set_voice_settings(str(ev.get("token", ""))[:64], wanted)}
         if url.path == "/rsps/log" and method == "POST":
             try:
                 ev = json.loads(body or b"{}")

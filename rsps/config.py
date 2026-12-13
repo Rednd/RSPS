@@ -56,6 +56,7 @@ DEFAULTS = {
     "voice_chat": True,        # join voice chat when the host has it on
     "voice_join_muted": True,  # start every join with the mic muted
     "voice_threshold": 400,    # mic level that counts as speech (higher = less sensitive)
+    "voice_volume": 100,       # other players' voices, in percent (0-200)
     "voice_range": 80,         # host: studs at which voice fades out completely
 }
 

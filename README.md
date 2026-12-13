@@ -140,11 +140,12 @@ Proximity voice chat, built into the launcher. (Roblox's own voice chat only wor
 - **Use headphones.** There's no echo cancellation, so speakers feed back into your mic.
 - **You join muted.** Unmute with the round mic button in the game's topbar, beside Roblox's chat button, or the **Mute mic** box in the launcher; the two stay in sync. To join with your mic on, set *Voice: join with mic muted* to `false` in Settings, `rsps config --set voice_join_muted=false`, or join with `--unmute`.
 - **Turning it off:** players untick **Voice chat** (or join with `--no-voice`). Hosts untick **Proximity voice chat** (or host with `--no-voice`).
-- **Mic sensitivity:** if background noise keeps your mic sending, raise `voice_threshold` (default 400) in Settings, or `rsps config --set voice_threshold=800`.
+- **Who's talking:** the mic button fills up while your mic is picking you up, and the same icon floats above every other player in voice chat, filling as they talk (or crossed out when they're muted).
+- **Mic sensitivity and volume:** the gear button beside the mic opens a panel to change them mid-game. *Mic sensitivity* (1-10, default 6): lower it if background noise keeps your mic sending, raise it if quiet speech gets cut off. *Voice volume* (0-200%) is how loud everyone else is, for you. Both are also in the launcher's Settings tab. Changes apply right away, and the game, the launcher and your saved settings stay in sync. From a terminal: `rsps config --set voice_threshold=800` (the speech level behind sensitivity; higher is less sensitive) and `rsps config --set voice_volume=150`.
 
 **How it works:** each player's launcher sends their mic audio over its existing RSPS connection, and the host forwards it to the other players. The host's plugin reports where each character is, so voice is at full volume within 15 studs and fades out completely at 80 (`voice_range`, or `rsps host --voice-range STUDS`); without the plugin, everyone hears everyone at full volume. Audio is 24 kHz mono, about 110 kbit/s per person while they talk and nothing while silent.
 
-- The mic button comes from the host's plugin, so players don't need it. Studio clients can't make web requests, so a click goes through the server to the host's launcher, then over the RSPS connection to yours; it takes a moment to change.
+- The mic and settings buttons come from the host's plugin, so players don't need it (the settings button needs players on a launcher with this feature). Studio clients can't make web requests, so a click goes through the server to the host's launcher, then over the RSPS connection to yours; it takes a moment to change.
 - Direct mode has no voice, because it bypasses RSPS.
 - Relayed voice needs a master running this version; older masters drop the voice packets.
 - **Tested:** Linux and Windows players over the internet. macOS audio is untested.

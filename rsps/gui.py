@@ -113,6 +113,7 @@ class App:
         self.voice_status.configure(text=self.voice_ctl.status())
         if self.voice_ctl.engine and self.voice_mute.get() != bool(self.voice_ctl.muted):
             self.voice_mute.set(bool(self.voice_ctl.muted))   # changed by the in-game mic button
+        self._sync_voice_settings()
         self.root.after(150, self._drain_log)
 
     def _update_buttons(self):
@@ -163,7 +164,9 @@ class App:
 
         # voice chat (experimental)
         from .voice import VoiceControl
-        self.voice_ctl = VoiceControl()   # threshold and mute are applied when joining
+        # mute is applied when joining; sensitivity and volume (Settings tab) apply live
+        self.voice_ctl = VoiceControl(threshold=float(self.cfg["voice_threshold"]),
+                                      volume=self.cfg["voice_volume"])
         vrow = ttk.Frame(f)
         vrow.pack(fill="x", pady=(6, 0))
         self.voice_on = tk.BooleanVar(value=bool(self.cfg["voice_chat"]))
@@ -505,7 +508,6 @@ class App:
         if self.cfg["voice_join_muted"]:
             self.voice_mute.set(True)          # every join starts muted
         self.voice_ctl.muted = self.voice_mute.get()
-        self.voice_ctl.threshold = float(self.cfg["voice_threshold"])
         self.join_job = self.runner.submit(run_join(target, self.cfg, mode, pw, self.log,
                                                     stop_event=self.join_stop,
                                                     voice_control=self.voice_ctl if self.voice_on.get() else None))
@@ -641,7 +643,6 @@ class App:
             ("lan_port", "LAN discovery port"),
             ("companion_port", "Companion API port (TCP, local)"),
             ("voice_join_muted", "Voice: join with mic muted (true/false)"),
-            ("voice_threshold", "Voice: mic sensitivity (speech level, higher = less sensitive)"),
             ("voice_range", "Voice: range when hosting (studs)"),
         ]
         for r, (key, label) in enumerate(fields):
@@ -651,8 +652,22 @@ class App:
             val = self.cfg.get(key)
             e.insert(0, "" if val is None else (json.dumps(val) if isinstance(val, list) else str(val)))
             self.s[key] = e
+
+        # live voice settings: saved and applied right away, also changed from the in-game panel
+        from . import voice as V
+        r = len(fields)
+        live = ttk.Frame(f)
+        live.grid(row=r, column=0, columnspan=2, sticky="w", pady=3)
+        ttk.Label(live, text="Voice: mic sensitivity (1-10, higher picks up quieter speech)").pack(side="left")
+        self.voice_sens = tk.IntVar(value=V.sensitivity_level(self.cfg["voice_threshold"]))
+        ttk.Spinbox(live, from_=1, to=len(V.SENSITIVITY), width=4, state="readonly",
+                    textvariable=self.voice_sens, command=self._voice_settings_changed).pack(side="left", padx=(6, 18))
+        ttk.Label(live, text="Voice volume of other players (%)").pack(side="left")
+        self.voice_vol = tk.IntVar(value=V.clean_volume(self.cfg["voice_volume"]))
+        ttk.Spinbox(live, from_=0, to=V.VOLUME_MAX, increment=V.VOLUME_STEP, width=5, state="readonly",
+                    textvariable=self.voice_vol, command=self._voice_settings_changed).pack(side="left", padx=6)
         btns = ttk.Frame(f)
-        btns.grid(row=len(fields), column=1, sticky="e", pady=8)
+        btns.grid(row=r + 1, column=1, sticky="e", pady=8)
         ttk.Button(btns, text="Show running Studio args", command=self._capture).pack(side="left", padx=4)
         ttk.Button(btns, text="Reset arg templates", command=self._reset_args).pack(side="left", padx=4)
         ttk.Button(btns, text="Save", command=self._save_settings).pack(side="left")
@@ -660,8 +675,31 @@ class App:
             "Studio's local server flags are undocumented and change between versions. If hosting or joining "
             "stops working after a Studio update: open any place in Studio, Test > Clients and Servers > Start, "
             "then press 'Show running Studio args' and copy the flags into the templates. "
-            "Placeholders: {port}, {place}, {server}.")).grid(row=len(fields) + 1, column=0, columnspan=2,
-                                                                sticky="w")
+            "Placeholders: {port}, {place}, {server}.")).grid(row=r + 2, column=0, columnspan=2, sticky="w")
+
+    def _voice_settings_changed(self):
+        # from the Settings tab: apply now (also mid-game) and remember
+        from . import voice as V
+        self.voice_ctl.threshold = float(V.threshold_for(self.voice_sens.get()))
+        self.voice_ctl.volume = V.clean_volume(self.voice_vol.get())
+        self._save_voice_settings()
+
+    def _sync_voice_settings(self):
+        # changes made in game (the voice panel) show up here and are remembered
+        now = self.voice_ctl.settings()
+        if (now["sens"], now["vol"]) != (self.voice_sens.get(), self.voice_vol.get()):
+            self.voice_sens.set(now["sens"])
+            self.voice_vol.set(now["vol"])
+            self._save_voice_settings()
+
+    def _save_voice_settings(self):
+        vals = {"voice_threshold": int(self.voice_ctl.threshold), "voice_volume": self.voice_ctl.volume}
+        if all(self.cfg.get(k) == v for k, v in vals.items()):
+            return
+        self.cfg.update(vals)
+        saved = C.load()
+        saved.update(vals)
+        C.save(saved)
 
     def _save_settings(self):
         new = dict(self.cfg)

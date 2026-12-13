@@ -36,6 +36,7 @@ class Build(unittest.TestCase):
         self.assertIn("RSPSCompanion", values["ServerSource"])
         self.assertIn("SendingMessage", values["ClientSource"])
         self.assertIn("RSPSVoiceMute", values["VoiceButtonSource"])
+        self.assertIn("RSPSVoiceSettings", values["VoiceButtonSource"])
 
     def test_model_xml(self):
         doc = xml.dom.minidom.parseString(companion.build_model())
@@ -87,7 +88,10 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
         # positions are posted 4 times a second; the answer carries mic states and levels
         self.assertEqual(await self.req("POST", "/rsps/positions", {"p": {}}),
-                         (200, {"ok": True, "voice": {}, "mic": {}}))
+                         (200, {"ok": True, "voice": {}, "mic": {}, "settings": {}}))
+        # the voice panel: Alice isn't in voice chat, so nothing changes
+        self.assertEqual(await self.req("POST", "/rsps/voice_settings", {"token": (b"a" * 8).hex(), "sens": 3}),
+                         (200, {"settings": None}))
         # Alice isn't in voice chat, so the mic button does nothing
         self.assertEqual(await self.req("POST", "/rsps/mute", {"token": (b"a" * 8).hex()}), (200, {"muted": None}))
         await self.req("POST", "/rsps/log", {"name": "Alice", "text": "hello"})

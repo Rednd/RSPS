@@ -68,6 +68,13 @@ def cmd_host(a, cfg):
         sys.exit(f"error: {e}")
 
 
+def _remember_voice_settings(ctl):
+    # changed from the in-game voice panel: keep them for next time
+    saved = C.load()
+    saved["voice_threshold"], saved["voice_volume"] = int(ctl.threshold), ctl.volume
+    C.save(saved)
+
+
 def cmd_voice_setup(a, cfg):
     from . import voice
     if not voice.install_deps(_log):
@@ -117,7 +124,9 @@ def cmd_join(a, cfg):
         if cfg["voice_chat"] and not a.no_voice:
             from .voice import VoiceControl
             muted = a.mute or (cfg["voice_join_muted"] and not a.unmute)
-            voice_control = VoiceControl(muted=muted, threshold=float(cfg["voice_threshold"]))
+            voice_control = VoiceControl(muted=muted, threshold=float(cfg["voice_threshold"]),
+                                         volume=cfg["voice_volume"])
+            voice_control.on_change = _remember_voice_settings
         _run(lambda stop: run_join(target, cfg, mode, a.password or "", _log, not a.no_studio,
                                    a.master, stop, a.local_port, a.as_name, voice_control))
     except (TunnelError, MasterError, studio.StudioNotFound) as e:

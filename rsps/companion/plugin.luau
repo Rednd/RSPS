@@ -187,6 +187,34 @@ if hello.voice == true then
 			lastToggle[p] = nil
 		end)
 	end
+	-- the voice panel's mic sensitivity (1-10) and voice volume (percent): passed to the
+	-- player's launcher, which applies and remembers them
+	if not ReplicatedStorage:FindFirstChild("RSPSVoiceSettings") then
+		local change = Instance.new("RemoteEvent")
+		change.Name = "RSPSVoiceSettings"
+		change.Parent = ReplicatedStorage
+		local lastChange: { [Player]: number } = {}
+		change.OnServerEvent:Connect(function(p, kind, value)
+			local now = os.clock()
+			if lastChange[p] and now - lastChange[p] < 0.08 then
+				return
+			end
+			lastChange[p] = now
+			local token = p:GetAttribute("RSPSToken")
+			if type(token) ~= "string" or (kind ~= "sens" and kind ~= "vol") or type(value) ~= "number"
+				or value ~= value then
+				return
+			end
+			local data = request("POST", "/voice_settings", { token = token, [kind] = math.floor(value + 0.5) })
+			if type(data) == "table" and type(data.settings) == "table" then
+				p:SetAttribute("RSPSSens", data.settings[1])
+				p:SetAttribute("RSPSVol", data.settings[2])
+			end
+		end)
+		Players.PlayerRemoving:Connect(function(p)
+			lastChange[p] = nil
+		end)
+	end
 	inject("LocalScript", "RSPSVoiceButton", script.VoiceButtonSource.Value,
 		StarterPlayer:WaitForChild("StarterPlayerScripts"))
 	task.spawn(function()
@@ -220,6 +248,16 @@ if hello.voice == true then
 					local level = if state == "live" and type(levels[t]) == "number" then levels[t] else nil
 					if p:GetAttribute("RSPSMic") ~= level then
 						p:SetAttribute("RSPSMic", level)
+					end
+					-- this player's voice panel settings, when their launcher reports them
+					local set = type(data.settings) == "table" and t and data.settings[t]
+					local sens = type(set) == "table" and set[1] or nil
+					local vol = type(set) == "table" and set[2] or nil
+					if p:GetAttribute("RSPSSens") ~= sens then
+						p:SetAttribute("RSPSSens", sens)
+					end
+					if p:GetAttribute("RSPSVol") ~= vol then
+						p:SetAttribute("RSPSVol", vol)
 					end
 				end
 			end

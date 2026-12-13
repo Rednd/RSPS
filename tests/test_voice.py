@@ -160,9 +160,29 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.host.mic_levels(), {token: 0})
         alice.voice_control.muted = False
 
+        # the in-game panel: the launcher reports its settings, and the host can change them
+        alice.voice_control.threshold, alice.voice_control.volume = 400, 100
+        await self.wait_for(lambda: session.voice_settings == {"sens": 6, "vol": 100})
+        self.assertEqual(self.host.voice_settings(), {token: [6, 100]})
+        changed = []
+        alice.voice_control.on_change = changed.append
+        self.assertEqual(self.host.set_voice_settings(token, {"sens": 8}), [8, 100])
+        self.assertEqual(self.host.set_voice_settings(token, {"vol": 500}), [8, 200])   # pending: both kept
+        self.assertEqual(self.host.voice_settings(), {token: [8, 200]})
+        await self.wait_for(lambda: session.settings_request is None)
+        self.assertEqual((alice.voice_control.threshold, alice.voice_control.volume), (200, 200))
+        self.assertEqual(session.voice_settings, {"sens": 8, "vol": 200})
+        self.assertTrue(changed)
+        # a change in the launcher shows up on the host too
+        alice.voice_control.volume = 50
+        await self.wait_for(lambda: session.voice_settings == {"sens": 8, "vol": 50})
+        self.assertIsNone(self.host.set_voice_settings(token, {}))
+        self.assertIsNone(self.host.set_voice_settings(token, {"sens": "loud"}))
+
         # players without voice chat, and unknown players, have no button
         self.assertIsNone(self.host.toggle_mute(carol.session.hex()))
         self.assertIsNone(self.host.toggle_mute("00" * 8))
+        self.assertIsNone(self.host.set_voice_settings(carol.session.hex(), {"sens": 3}))
 
     async def test_host_voice_off(self):
         self.host.voice = False
@@ -222,6 +242,28 @@ class Engine(unittest.TestCase):
         mixed = array.array("h", bytes(out))
         self.assertGreater(max(abs(s) for s in mixed), 500)
         self.assertLess(max(abs(s) for s in mixed), 3000)
+
+        # the voice volume setting scales everyone: 0% is silent
+        ctl.volume = 0
+        e.receive(V.forward_packet(3, 0.5, "Bob", sent[2]))
+        e._on_output(memoryview(out), V.FRAME, None, None)
+        self.assertEqual(max(abs(s) for s in array.array("h", bytes(out))), 0)
+
+    def test_settings(self):
+        self.assertEqual(V.sensitivity_level(400), 6)            # the default threshold
+        self.assertEqual(V.sensitivity_level(10_000), 1)
+        self.assertEqual(V.sensitivity_level(1), 10)
+        self.assertEqual([V.sensitivity_level(V.threshold_for(n)) for n in range(1, 11)], list(range(1, 11)))
+        self.assertEqual((V.clean_volume(-5), V.clean_volume(999), V.clean_volume(149.6)), (0, 200, 150))
+        changes = []
+        ctl = V.VoiceControl(threshold=450, volume=80)
+        ctl.on_change = changes.append
+        self.assertEqual(ctl.settings(), {"sens": 6, "vol": 80})
+        self.assertFalse(ctl.apply({"sens": 6, "vol": 80}))      # no change: threshold 450 kept
+        self.assertEqual((ctl.threshold, changes), (450, []))
+        self.assertTrue(ctl.apply({"sens": 8, "vol": 300, "bogus": 1}))
+        self.assertEqual((ctl.threshold, ctl.volume, len(changes)), (200, 200, 1))
+        self.assertFalse(ctl.apply({"sens": "8", "vol": True}))   # wrong types are ignored
 
 
 if __name__ == "__main__":

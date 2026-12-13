@@ -215,16 +215,64 @@ def rms(samples) -> float:
     return math.sqrt(sum(s * s for s in samples) / len(samples))
 
 
+# --------------------------------------------------------------------------- settings
+
+# Mic sensitivity as players see it, 1 (least sensitive) to 10, and the speech level
+# (voice_threshold) each step stands for. The default threshold, 400, is step 6.
+SENSITIVITY = (2400, 1700, 1200, 850, 600, 400, 280, 200, 140, 100)
+VOLUME_MAX = 200                # voice volume, in percent of normal
+VOLUME_STEP = 10
+
+
+def sensitivity_level(threshold: float) -> int:
+    """The sensitivity step (1-10) closest to a speech threshold."""
+    t = max(float(threshold), 1.0)
+    return min(range(len(SENSITIVITY)), key=lambda i: abs(math.log(SENSITIVITY[i] / t))) + 1
+
+
+def threshold_for(level: int) -> int:
+    return SENSITIVITY[max(1, min(len(SENSITIVITY), int(level))) - 1]
+
+
+def clean_volume(percent) -> int:
+    return max(0, min(VOLUME_MAX, int(round(float(percent)))))
+
+
 # --------------------------------------------------------------------------- engine
 
 class VoiceControl:
     """Settings shared between the GUI/CLI and a running VoiceEngine (thread-safe enough:
     plain attribute reads/writes)."""
 
-    def __init__(self, muted=False, threshold=400.0):
+    def __init__(self, muted=False, threshold=400.0, volume=100):
         self.muted = muted
         self.threshold = threshold      # mic level (RMS of 16-bit samples) that counts as speech
+        self.volume = clean_volume(volume)   # everyone else's voices, in percent of normal
         self.engine: VoiceEngine | None = None
+        # called (from the network thread) after the in-game panel changes threshold or volume
+        self.on_change = None
+
+    def settings(self) -> dict:
+        """Sensitivity step and volume, as the in-game panel shows them."""
+        return {"sens": sensitivity_level(self.threshold), "vol": self.volume}
+
+    def apply(self, wanted: dict) -> bool:
+        """Apply {"sens": 1-10, "vol": percent} from the in-game panel. True if anything changed."""
+        changed = False
+        sens = wanted.get("sens")
+        if isinstance(sens, int) and not isinstance(sens, bool) and sens != sensitivity_level(self.threshold):
+            self.threshold = float(threshold_for(sens))
+            changed = True
+        vol = wanted.get("vol")
+        if isinstance(vol, (int, float)) and not isinstance(vol, bool) and clean_volume(vol) != self.volume:
+            self.volume = clean_volume(vol)
+            changed = True
+        if changed and self.on_change:
+            try:
+                self.on_change(self)
+            except Exception:
+                pass
+        return changed
 
     def status(self) -> str:
         e = self.engine
@@ -339,7 +387,7 @@ class VoiceEngine:
                     sp.primed = False
                     continue
                 samples = sp.buf.popleft()
-                g = sp.gain
+                g = sp.gain * self.control.volume / 100
                 if g <= 0:
                     continue
                 for i in range(min(frames, len(samples))):
