@@ -146,6 +146,9 @@ class CompanionAPI:
             name, token = self.tunnel.claim() or (None, None)
             self.log(f"{player} is {name}" if name else f"{player} joined without an RSPS name (use /nick)")
             return 200, {"name": name, "token": token}
+        if url.path == "/rsps/name_ok":
+            q = parse_qs(url.query)
+            return 200, {"ok": self.tunnel.name_allowed(q.get("token", [""])[0], q.get("name", [""])[0][:64])}
         if url.path == "/rsps/departed":
             return 200, {"tokens": self.tunnel.take_departed()}
         if url.path == "/rsps/log" and method == "POST":

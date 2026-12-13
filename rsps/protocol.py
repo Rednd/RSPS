@@ -4,7 +4,7 @@ All tunnel traffic is UDP. Two kinds of datagrams exist:
 
 * Master control:  b"M" + JSON           (client/host <-> master)
 * Peer frames:     type(1) + session(8) + payload
-      H  hello      client -> host   payload: JSON {auth, name}
+      H  hello      client -> host   payload: JSON {auth, name, admin?}
       A  accept     host   -> client payload: JSON {motd}
       X  reject     either           payload: JSON {reason}
       D  data       either           payload: raw Studio (RakNet) datagram
@@ -13,14 +13,21 @@ All tunnel traffic is UDP. Two kinds of datagrams exist:
 
 Peer frames travel either directly between the two launchers (direct tunnel /
 P2P) or through the master's relay, which forwards frames by session id.
+
+Moderation: the master sends hosts its blocked names (in register and heartbeat
+responses), and gives players on its admin list a ticket for one session:
+{exp, mac}, an HMAC of the session keyed with the host's master secret. A host
+that verifies the ticket skips its password, blocked-name and server-full checks.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import hmac
 import json
 import socket
+import time
 
 PROTOCOL_VERSION = 1
 
@@ -102,6 +109,38 @@ def check_auth(password: str, session: bytes, token) -> bool:
     if not isinstance(token, str):
         return False
     return hmac.compare_digest(auth_token(password, session), token)
+
+
+def admin_mac(secret: str, session_hex: str, exp: int) -> str:
+    msg = f"rsps-admin|{session_hex}|{exp}".encode()
+    return hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def admin_ticket(secret: str, session_hex: str, lifetime=3600) -> dict:
+    """Master: an admin ticket for one session on the server with this secret."""
+    exp = int(time.time() + lifetime)
+    return {"exp": exp, "mac": admin_mac(secret, session_hex, exp)}
+
+
+def check_admin_ticket(secret, session: bytes, ticket) -> bool:
+    """Host: did the master issue this ticket for this session on this server?"""
+    if not secret or not isinstance(ticket, dict):
+        return False
+    exp, mac = ticket.get("exp"), ticket.get("mac")
+    if not isinstance(exp, int) or not isinstance(mac, str) or exp < time.time():
+        return False
+    return hmac.compare_digest(admin_mac(secret, session.hex(), exp), mac)
+
+
+def name_key(name: str) -> str:
+    """A name as moderation compares it: case, spaces and symbols ignored (* kept for patterns)."""
+    return "".join(c for c in str(name).casefold() if c.isalnum() or c == "*")
+
+
+def name_blocked(name: str, patterns) -> bool:
+    """True if `name` matches a blocked-name pattern (patterns in name_key form)."""
+    key = name_key(name).replace("*", "")
+    return bool(key) and any(fnmatch.fnmatchcase(key, p) for p in patterns if isinstance(p, str) and p)
 
 
 def local_ips() -> list[str]:

@@ -201,6 +201,36 @@ deploy/master-start.sh -- --trust-proxy --public-ip 203.0.113.7      # drop --tr
 - **A hostname works too.** It's re-resolved every 5 minutes, which helps if your IP changes, but it must resolve to the *public* IP on the master's machine. A LAN DNS or hosts-file override defeats it, and the master warns about that in its log. Check for `public address for LAN hosts and players: …` in `docker logs rsps-master`.
 - P2P from outside also relies on your router keeping the host's UDP port when it goes out to the internet, which most home routers do. If it doesn't, relay takes over.
 
+### Moderation: reserved names and admins
+
+The master can reserve names and give chosen addresses admin rights, from a JSON file:
+
+```json
+{
+  "blocked_names": ["Rednd", "*admin*", "*moderator*"],
+  "admins": ["203.0.113.7", "192.168.1.0/24"]
+}
+```
+
+- **With Docker,** edit `master-data/moderation.json` in your checkout. `master-start.sh` creates it on the first run (from `deploy/moderation.example.json`) and mounts it into the container. Without Docker, run `python rsps.py master --moderation moderation.json`.
+- **Changes apply within 5 seconds** of saving, with no restart. The log shows `moderation: N blocked name(s), N admin address(es)`, or a warning if the file isn't valid JSON (the previous settings stay in force).
+- **`blocked_names`:** nobody but an admin can join or host on this master under these names, or take them in-game with `/nick`. Case, spaces and symbols are ignored, so `Rednd` also blocks `R e d_n.d`, and `*` matches anything: `*admin*` blocks `SuperAdmin1`.
+- **`admins`:** IP addresses, or ranges like `192.168.1.0/24`, as the master sees them. An admin's own public IP works from outside. **On the master's own network,** the master sees you by your LAN address, so list that (or your whole LAN range).
+
+**What admins can do,** on any server listed on this master:
+- use reserved names
+- join without the server's password (the launcher doesn't ask for it)
+- join when the server is full
+
+The host's log shows `joined … as a master admin` when one does.
+
+**How it's enforced:** hosts get the reserved names from the master and refuse them when players join. An admin's launcher gets a one-time pass from the master for each join, which the host checks with the secret only it and the master share; the pass can't be reused for another join or another server.
+
+**Limits:**
+- Hosts and players need a launcher with moderation support; older ones ignore it.
+- It only covers joins through the master's listing. Joining by IP or `lan:` doesn't involve the master, so there's no admin pass, but hosts still refuse reserved names they've received from the master.
+- Hosts who run modified code can ignore it: moderation is for keeping names and access straight among people using RSPS normally, not a security boundary against a hostile host.
+
 ## Troubleshooting
 
 **`… answered with HTTP …, not the RSPS master API`.** Something other than the master answered, usually a web server's default page. Check the master URL: a master served over HTTPS needs `https://`, and the plain master listens on port 8780.
@@ -269,9 +299,11 @@ client: -task StartClient -placeId 0 -universeId 0 -server {server} -port {port}
 
 - `GET /api/servers`: list online servers.
 - `GET /api/servers/{id}`: one server.
+- Each listed server includes `admin`: whether the address asking is an admin on this master.
 - `GET /api/health`: health check, including the master's UDP port and whether relay is on.
-- `POST /api/servers`: register a server. Body: `{name, description, place, host_name, max_players, password: bool, modes, studio_port, tunnel_port, advertise_ip}`. Response: `{id, secret, your_ip, udp_port, relay, heartbeat_interval}`.
-- `POST /api/servers/{id}/heartbeat`: body `{secret, players}`. Servers are dropped after 45 s without one.
+- `POST /api/servers`: register a server. Body: `{name, description, place, host_name, max_players, password: bool, modes, studio_port, tunnel_port, advertise_ip}`. Response: `{id, secret, your_ip, udp_port, relay, heartbeat_interval, blocked_names}`.
+- `POST /api/servers/{id}/heartbeat`: body `{secret, players}`; response `{ok, blocked_names}`. Servers are dropped after 45 s without one.
+- `POST /api/servers/{id}/admin`: body `{session}`. For an admin address, a pass `{exp, mac}` for that join; otherwise 403.
 - `POST /api/servers/{id}/unregister`: body `{secret}`.
 
 The UDP protocol is described at the top of `rsps/protocol.py`.
@@ -282,7 +314,7 @@ The UDP protocol is described at the top of `rsps/protocol.py`.
 python -m unittest discover -s tests -v
 ```
 
-They run a master, a host and players over loopback, with a UDP echo server standing in for Studio, and cover the tunnel, P2P, relay, passwords, the plugin's API and the master's address handling.
+They run a master, a host and players over loopback, with a UDP echo server standing in for Studio, and cover the tunnel, P2P, relay, passwords, the plugin's API, the master's address handling, and moderation.
 
 ### Limitations
 

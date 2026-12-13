@@ -89,9 +89,18 @@ class MasterAPI:
             raise MasterError(data.get("error", f"HTTP {code}"))
         return data
 
-    def heartbeat(self, sid, secret, players) -> bool:
-        code, _ = _http("POST", f"{self.url}/api/servers/{sid}/heartbeat", {"secret": secret, "players": players})
-        return code == 200
+    def heartbeat(self, sid, secret, players) -> dict | None:
+        """The master's answer, or None if it forgot this server."""
+        code, data = _http("POST", f"{self.url}/api/servers/{sid}/heartbeat", {"secret": secret, "players": players})
+        return data if code == 200 else None
+
+    def admin_ticket(self, sid, session_hex) -> dict | None:
+        """A ticket past the server's password and checks, if this master lists us as an admin."""
+        try:
+            code, data = _http("POST", f"{self.url}/api/servers/{sid}/admin", {"session": session_hex})
+        except MasterError:
+            return None
+        return data if code == 200 else None
 
     def unregister(self, sid, secret):
         try:
@@ -195,6 +204,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             r = await asyncio.to_thread(api.register, info)
             master_ep = await asyncio.to_thread(resolve_udp, api.host, int(r["udp_port"]))
             tunnel.set_master(master_ep, r["id"], r["secret"])
+            tunnel.blocked_names = r.get("blocked_names") or []
             log(f"advertised on master as id {r['id']} (public IP {r['your_ip']}); "
                 f"players can run: rsps join {r['id']}")
             return r
@@ -205,10 +215,13 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
                 try:
                     if reg is None:
                         reg = await register()
-                    elif not await asyncio.to_thread(api.heartbeat, reg["id"], reg["secret"], tunnel.player_count):
-                        log("master forgot this server; re-registering")
-                        reg = None
-                        continue
+                    else:
+                        hb = await asyncio.to_thread(api.heartbeat, reg["id"], reg["secret"], tunnel.player_count)
+                        if hb is None:
+                            log("master forgot this server; re-registering")
+                            reg = None
+                            continue
+                        tunnel.blocked_names = hb.get("blocked_names") or []
                 except MasterError as e:
                     log(f"master: {e} (retrying)")
                     reg = None
@@ -306,12 +319,14 @@ class JoinTarget:
     modes: list = field(default_factory=lambda: ["tunnel", "direct"])
     name: str = ""
     password_required: bool = False
+    admin: bool = False                # the master lists us as an admin: no password needed
 
     @classmethod
     def from_master(cls, info: dict) -> "JoinTarget":
         """A server as the master lists it."""
+        admin = bool(info.get("admin"))
         return cls(info["address"], info["studio_port"], info["tunnel_port"], info["id"], info["modes"],
-                   info["name"], info["password"])
+                   info["name"], info["password"] and not admin, admin)
 
 
 def resolve_target(target: str, cfg: dict, master_url: str | None = None) -> JoinTarget:
@@ -355,6 +370,13 @@ async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=
         else:
             tunnel = ClientTunnel(local_port or cfg["client_local_port"], password,
                                   player_name or cfg["player_name"], log)
+            if target.admin:
+                api = MasterAPI(master_url or cfg["master_url"])
+                tunnel.admin_ticket = await asyncio.to_thread(api.admin_ticket, target.server_id,
+                                                              tunnel.session.hex())
+                if tunnel.admin_ticket:
+                    log("you're an admin on this master: the password, reserved names and player limit "
+                        "don't apply to you")
             await tunnel.open()
             last = None
             for m in modes:

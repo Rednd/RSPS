@@ -9,6 +9,10 @@
 # Re-running it rebuilds the image from this checkout and replaces the running
 # container, so it is also the update command.
 #
+# Moderation (blocked names, admin IPs): edit master-data/moderation.json, created
+# from deploy/moderation.example.json on the first run. The master re-reads it
+# within 5 seconds of a save; no restart needed.
+#
 # Environment overrides: HTTP_PORT (8780), UDP_PORT (8781).
 # Firewall: open UDP $UDP_PORT, plus TCP 80+443 with --domain or TCP $HTTP_PORT without.
 # With --domain, the DNS record must point straight at this server (Cloudflare: grey
@@ -38,7 +42,7 @@ while [ $# -gt 0 ]; do
 		break
 		;;
 	-h | --help)
-		sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -58,7 +62,16 @@ docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NET
 echo "==> (re)starting $NAME"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
-ARGS=(--public-udp-port "$UDP_PORT")
+# moderation file: the folder is mounted (not the file) so edits show up in the container
+DATA="$PWD/master-data"
+mkdir -p "$DATA"
+if [ ! -e "$DATA/moderation.json" ]; then
+	cp deploy/moderation.example.json "$DATA/moderation.json"
+	echo "==> created $DATA/moderation.json (blocked names, admin IPs)"
+fi
+chmod a+rx "$DATA" && chmod a+r "$DATA/moderation.json" # the container runs as nobody
+
+ARGS=(--public-udp-port "$UDP_PORT" --moderation /data/moderation.json)
 PORTS=(-p "$UDP_PORT:8781/udp")
 if [ -n "$DOMAIN" ]; then
 	ARGS+=(--trust-proxy) # Caddy passes the real client IP in X-Forwarded-For
@@ -67,7 +80,7 @@ else
 fi
 
 docker run -d --name "$NAME" --network "$NETWORK" --restart unless-stopped \
-	"${PORTS[@]}" "$IMAGE" "${ARGS[@]}" "${EXTRA[@]}" >/dev/null
+	-v "$DATA:/data:ro" "${PORTS[@]}" "$IMAGE" "${ARGS[@]}" "${EXTRA[@]}" >/dev/null
 
 if [ -n "$DOMAIN" ]; then
 	echo "==> (re)starting $CADDY for https://$DOMAIN"
