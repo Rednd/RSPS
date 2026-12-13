@@ -309,6 +309,8 @@ class App:
                 ("voice", "Proximity voice chat (experimental)"))):
             ttk.Checkbutton(opts, text=text, variable=self.hv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=4)
 
+        self._restore_host(self.cfg.get("host_last") or {})
+
         self.host_btn = ttk.Button(f, text="Start hosting", command=self.toggle_host)
         self.host_btn.grid(row=7, column=1, sticky="e")
         ttk.Label(f, foreground="gray", wraplength=700, justify="left", text=(
@@ -317,6 +319,34 @@ class App:
             "password check, names and chat. Players joining through the tunnel get all of those.").format(
             s=self.cfg["studio_port"], t=self.cfg["tunnel_port"])).grid(row=8, column=0, columnspan=2, sticky="w",
                                                                         pady=8)
+
+    HOST_FIELDS = ("place", "name", "description", "password", "max", "motd")
+
+    def _restore_host(self, last: dict):
+        """Fill the Host tab with the settings last used to start hosting."""
+        for k in ("place", "name", "description", "password", "motd"):
+            if isinstance(last.get(k), str):
+                self.h[k].delete(0, "end")
+                self.h[k].insert(0, last[k])
+        if isinstance(last.get("max"), (str, int)) and str(last["max"]).isdigit():
+            self.h["max"].set(int(last["max"]))
+        for k, var in self.hv.items():
+            if isinstance(last.get(k), bool):
+                var.set(last[k])
+
+    def _remember_host(self):
+        """Save the Host tab to the config, so it's filled in the same way next time."""
+        last = {k: self.h[k].get() for k in self.HOST_FIELDS}
+        last.update({k: v.get() for k, v in self.hv.items()})
+        if last == self.cfg.get("host_last"):
+            return
+        self.cfg["host_last"] = last
+        saved = C.load()        # change only this key in the file, keep the rest as it is on disk
+        saved["host_last"] = last
+        try:
+            C.save(saved)
+        except OSError as e:
+            self.log(f"couldn't save the host settings: {e}")
 
     def _pick_place(self):
         p = filedialog.askopenfilename(filetypes=[("Roblox place", "*.rbxl *.rbxlx"), ("All files", "*")])
@@ -336,6 +366,7 @@ class App:
             maxp = int(self.h["max"].get())
         except ValueError:
             maxp = 8
+        self._remember_host()
         opts = HostOptions(
             place=None if self.hv["no_studio"].get() else place,
             name=self.h["name"].get().strip() or "My server", description=self.h["description"].get().strip(),
