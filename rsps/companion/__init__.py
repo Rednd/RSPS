@@ -144,7 +144,9 @@ class CompanionAPI:
         url = urlparse(target)
         if url.path == "/rsps/hello":
             return 200, {"rsps": 1, "studio_port": self.studio_port, "companion": self.companion,
-                         "debug": self.debug, "voice": bool(getattr(self.tunnel, "voice", False))}
+                         "debug": self.debug, "voice": bool(getattr(self.tunnel, "voice", False)),
+                         # studs at which voice is silent, so the game can hide icons beyond it
+                         "voice_range": float(getattr(self.tunnel, "voice_range", 0) or 0)}
         if url.path == "/rsps/claim":
             player = parse_qs(url.query).get("player", ["?"])[0][:32]
             name, token = self.tunnel.claim() or (None, None)

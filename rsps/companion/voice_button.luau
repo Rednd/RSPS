@@ -293,7 +293,8 @@ place()
 -- mic button, on a small dark circle above the head. The icon only shows while they're
 -- being heard (RSPSMic above 0, which already takes their mic sensitivity into account)
 -- and hides once they've gone quiet. Muting while talking shows the muted mic briefly
--- before it hides; muting while already hidden shows nothing.
+-- before it hides; muting while already hidden shows nothing. Players beyond the host's
+-- voice range (the Range attribute on RSPSVoiceMute) can't be heard, so theirs is hidden.
 
 local QUIET_HOLD = 0.25 -- seconds the icon stays after their level drops to 0
 local MUTE_SHOW = 1.5 -- seconds the muted mic shows after muting mid-speech
@@ -338,6 +339,17 @@ local function headIcon(p: Player): BillboardGui
 	return b
 end
 
+-- how far apart two characters are, measured like the host does (root parts)
+local function distanceTo(character: Model): number?
+	local mine = localPlayer.Character
+	local a = mine and mine:FindFirstChild("HumanoidRootPart")
+	local b = character:FindFirstChild("HumanoidRootPart")
+	if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+		return (a.Position - b.Position).Magnitude
+	end
+	return nil
+end
+
 local function dropHead(p: Player)
 	local b = heads[p]
 	if b then
@@ -379,6 +391,12 @@ task.spawn(function()
 				end
 				show = lastHeard[p] ~= nil and now - lastHeard[p] < QUIET_HOLD
 				want = liveIcon(level)
+				-- out of voice range: you can't hear them, so no icon
+				local range = toggle:GetAttribute("Range")
+				local distance = character and distanceTo(character)
+				if show and type(range) == "number" and distance and distance >= range then
+					show = false
+				end
 			else
 				-- just muted: show it briefly only if the icon was up (they were talking)
 				if mutedUntil[p] == nil then

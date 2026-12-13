@@ -166,6 +166,11 @@ if hello.voice == true then
 	if not ReplicatedStorage:FindFirstChild("RSPSVoiceMute") then
 		local toggle = Instance.new("RemoteEvent")
 		toggle.Name = "RSPSVoiceMute"
+		-- the host's voice range (studs): players further away can't be heard, so the
+		-- client hides their talking icons
+		if type(hello.voice_range) == "number" and hello.voice_range > 0 then
+			toggle:SetAttribute("Range", hello.voice_range)
+		end
 		toggle.Parent = ReplicatedStorage
 		local lastToggle: { [Player]: number } = {}
 		toggle.OnServerEvent:Connect(function(p)
