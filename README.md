@@ -234,7 +234,7 @@ The host's log shows `joined … as a master admin` when one does.
 
 ### Banning addresses
 
-Admins get an **Admin** tab in the launcher. It only appears when the master confirms your address is on its `admins` list, and the master checks that again for every ban and unban, so nobody else can use them.
+Admins get an **Admin** tab in the launcher, with **Bans** and **Customization** sub-tabs. It only appears when the master confirms your address is on its `admins` list, and the master checks that again for every change, so nobody else can make them.
 
 - **The tab** lists every server's host and the players in each game, with the IP address the master would ban, and the current bans. Select a host or player to fill in their address, or type an address or range (like `198.51.100.0/24`).
 - **Message:** add a message to a ban, and the banned person sees it (`banned from this master server: <message>`). Banning the same address again replaces its message.
@@ -242,6 +242,15 @@ Admins get an **Admin** tab in the launcher. It only appears when the master con
 - **Admins can't be banned,** so you can't lock yourself out: remove an address from `admins` first.
 - **Where bans are kept:** `master-data/bans.json` (next to the moderation file), which you can also edit by hand. The master re-reads it within 5 seconds. A master run without `--moderation` keeps bans only until it restarts.
 - **Limits:** players on a host's own LAN have no address the master can ban, and like the rest of moderation, bans need hosts and players on a launcher with this feature.
+
+### Name colors
+
+The Admin tab's **Customization** sub-tab gives names a custom color in chat and the RSPS player list, on every server on this master.
+
+- **A color** is a hex value like `#FF4040` (or pick one with **Pick...**), or `rainbow`: each letter a different color, slowly cycling in the player list. The preview shows how it'll look.
+- **Names are matched like reserved names:** case, spaces and symbols are ignored. Anyone using the name gets its color, so also add colored names to `blocked_names` to keep them yours.
+- **Players see changes** within about 20 seconds. Other names keep their usual automatic colors.
+- Colors are kept in `master-data/name_colors.json`, next to the moderation file. It needs hosts on a launcher with this feature.
 
 ## Troubleshooting
 
@@ -314,9 +323,9 @@ client: -task StartClient -placeId 0 -universeId 0 -server {server} -port {port}
 - Each listed server includes `admin`: whether the address asking is an admin on this master.
 - `GET /api/health`: health check, including the master's UDP port and whether relay is on.
 - `POST /api/servers`: register a server. Body: `{name, description, place, host_name, max_players, password: bool, modes, studio_port, tunnel_port, advertise_ip}`. Response: `{id, secret, your_ip, udp_port, relay, heartbeat_interval, blocked_names}`.
-- `POST /api/servers/{id}/heartbeat`: body `{secret, players, roster}`; response `{ok, blocked_names, banned, kick}`. Servers are dropped after 45 s without one.
+- `POST /api/servers/{id}/heartbeat`: body `{secret, players, roster}`; response `{ok, blocked_names, banned, kick, name_colors}`. Servers are dropped after 45 s without one.
 - `POST /api/servers/{id}/admin`: body `{session}`. For an admin address, a pass `{exp, mac}` for that join; otherwise 403.
-- Admin addresses only (otherwise 403): `GET /api/admin` (servers, their players' addresses, and bans), `POST /api/admin/ban` with `{ip, reason, name}`, and `POST /api/admin/unban` with `{ip}`.
+- Admin addresses only (otherwise 403): `GET /api/admin` (servers, their players' addresses, and bans), `POST /api/admin/ban` with `{ip, reason, name}`, `POST /api/admin/unban` with `{ip}`, and `POST /api/admin/color` with `{name, color}` (an empty color removes it).
 - A banned address gets 403 with the ban message from `/api/servers`.
 - `POST /api/servers/{id}/unregister`: body `{secret}`.
 

@@ -164,6 +164,20 @@ def ban_message(ban) -> str:
     return "banned from this master server" + (f": {reason}" if reason else "")
 
 
+def clean_color(value) -> str:
+    """A name color as "#RRGGBB" (upper case) or "rainbow", or "" if it isn't one."""
+    v = str(value or "").strip()
+    if v.lower() == "rainbow":
+        return "rainbow"
+    if len(v) == 6 and not v.startswith("#"):
+        v = "#" + v
+    if len(v) == 4 and v.startswith("#"):          # #RGB shorthand
+        v = "#" + "".join(c * 2 for c in v[1:])
+    if len(v) == 7 and v.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in v[1:]):
+        return v.upper()
+    return ""
+
+
 def is_home_lan(ip) -> bool:
     """A private-network address (192.168.x, 10.x, 172.16-31.x, fe80::). Not loopback, and not
     CGNAT (100.64.0.0/10), which is shared with strangers on the same ISP."""

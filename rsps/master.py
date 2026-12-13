@@ -122,14 +122,12 @@ class Moderation:
         return P.name_blocked(name, self.blocked)
 
 
-class Bans:
-    """IP bans, kept in a JSON file the master writes (and re-reads when it's edited by hand):
+class _ListFile:
+    """A list the master keeps in a JSON file ({KEY: [...]}): saved whenever it changes, and
+    re-read when the file is edited by hand. Without a path, it lasts until a restart."""
 
-        {"bans": [{"ip": "198.51.100.20", "reason": "griefing", "name": "Someone",
-                   "by": "192.168.1.246", "at": "2026-12-13 02:10"}]}
-
-    Without a file (no --moderation), bans last until the master restarts.
-    """
+    KEY = ""
+    WHAT = ""
 
     def __init__(self, path=None):
         self.path = Path(path) if path else None
@@ -144,6 +142,10 @@ class Bans:
         except OSError:
             return "missing"
 
+    def _clean(self, entry) -> dict | None:
+        """A valid entry read from the file, or None to skip it."""
+        raise NotImplementedError
+
     def reload(self):
         if not self.path:
             return
@@ -156,32 +158,58 @@ class Bans:
             return
         try:
             data = json.loads(self.path.read_text("utf-8"))
-            entries = data.get("bans") if isinstance(data, dict) else None
+            entries = data.get(self.KEY) if isinstance(data, dict) else None
             if not isinstance(entries, list):
-                raise ValueError('expected {"bans": [...]}')
+                raise ValueError(f'expected {{"{self.KEY}": [...]}}')
         except (OSError, ValueError) as e:
-            log.warning("can't read bans file %s: %s (keeping the previous bans)", self.path, e)
+            log.warning("can't read %s: %s (keeping the previous %s)", self.path, e, self.WHAT)
             return
         good = []
-        for b in entries:
-            try:
-                ipaddress.ip_network(str(b["ip"]).strip(), strict=False)
-                good.append({k: str(v)[:200] for k, v in b.items() if k in ("ip", "reason", "name", "by", "at")})
-            except (TypeError, KeyError, ValueError):
-                log.warning("bans: %r isn't a ban with an IP address or range; ignored", b)
+        for e in entries:
+            clean = self._clean(e) if isinstance(e, dict) else None
+            if clean:
+                good.append(clean)
+            else:
+                log.warning("%s: %r isn't valid; ignored", self.path.name, e)
         self.entries = good
-        log.info("bans: %d banned address(es)", len(good))
+        log.info("%s: %d entr%s", self.WHAT, len(good), "y" if len(good) == 1 else "ies")
 
     def _save(self):
         if not self.path:
             return
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
-            tmp.write_text(json.dumps({"bans": self.entries}, indent=2) + "\n", "utf-8")
+            tmp.write_text(json.dumps({self.KEY: self.entries}, indent=2) + "\n", "utf-8")
             tmp.replace(self.path)
             self._stamp = self._file_stamp()
         except OSError as e:
-            log.warning("can't save bans to %s: %s (the bans apply until the master restarts)", self.path, e)
+            log.warning("can't save %s to %s: %s (they apply until the master restarts)", self.WHAT, self.path, e)
+
+    def _put(self, match, entry=None) -> bool:
+        """Replace the entries `match` accepts with `entry` (or just remove them)."""
+        before = len(self.entries)
+        self.entries = [e for e in self.entries if not match(e)] + ([entry] if entry else [])
+        changed = entry is not None or len(self.entries) != before
+        if changed:
+            self._save()
+        return changed
+
+
+class Bans(_ListFile):
+    """IP bans (bans.json, next to the moderation file):
+
+        {"bans": [{"ip": "198.51.100.20", "reason": "griefing", "name": "Someone",
+                   "by": "192.168.1.246", "at": "2026-12-13 02:10"}]}
+    """
+
+    KEY, WHAT = "bans", "bans"
+
+    def _clean(self, b):
+        try:
+            ipaddress.ip_network(str(b["ip"]).strip(), strict=False)
+        except (KeyError, ValueError):
+            return None
+        return {k: str(v)[:200] for k, v in b.items() if k in ("ip", "reason", "name", "by", "at")}
 
     def find(self, ip):
         return P.find_ban(ip, self.entries)
@@ -193,17 +221,36 @@ class Bans:
             spec = spec.rsplit("/", 1)[0]
         entry = {"ip": spec, "reason": reason.strip()[:200], "name": name.strip()[:32], "by": by,
                  "at": time.strftime("%Y-%m-%d %H:%M")}
-        self.entries = [b for b in self.entries if b["ip"] != spec] + [entry]
-        self._save()
+        self._put(lambda b: b["ip"] == spec, entry)
         return entry
 
     def remove(self, spec: str) -> bool:
-        before = len(self.entries)
-        self.entries = [b for b in self.entries if b["ip"] != spec.strip()]
-        if len(self.entries) != before:
-            self._save()
-            return True
-        return False
+        return self._put(lambda b: b["ip"] == spec.strip())
+
+
+class NameColors(_ListFile):
+    """Custom name colors set by admins (name_colors.json, next to the moderation file):
+
+        {"name_colors": [{"name": "Rednd", "color": "#FF4040"}, {"name": "Sky", "color": "rainbow"}]}
+
+    Matched like reserved names: case, spaces and symbols are ignored.
+    """
+
+    KEY, WHAT = "name_colors", "name colors"
+
+    def _clean(self, e):
+        name, color = str(e.get("name", "")).strip()[:32], P.clean_color(e.get("color"))
+        return {"name": name, "color": color} if P.name_key(name) and color else None
+
+    def set(self, name: str, color: str) -> dict:
+        key = P.name_key(name)
+        entry = {"name": name.strip()[:32], "color": P.clean_color(color)}
+        self._put(lambda e: P.name_key(e["name"]) == key, entry)
+        return entry
+
+    def remove(self, name: str) -> bool:
+        key = P.name_key(name)
+        return self._put(lambda e: P.name_key(e["name"]) == key)
 
 
 class MasterState:
@@ -212,6 +259,7 @@ class MasterState:
         self.lock = threading.Lock()
         self.mod = Moderation(moderation)
         self.bans = Bans(Path(moderation).with_name("bans.json") if moderation else None)
+        self.colors = NameColors(Path(moderation).with_name("name_colors.json") if moderation else None)
         # The master's own public address (IP or hostname). Hosts on the master's LAN are
         # only seen by their LAN address; outside players get this address for them instead.
         self.public_ip_spec = public_ip or None
@@ -298,7 +346,7 @@ class MasterState:
                     if p["ip"] and (ban := self.bans.find(p["ip"])) and not self.mod.is_admin(p["ip"])]
         return 200, {"ok": True, "blocked_names": self.mod.blocked,
                      "banned": [{"ip": b["ip"], "reason": b.get("reason", "")} for b in self.bans.entries],
-                     "kick": kick}
+                     "kick": kick, "name_colors": self.colors.entries}
 
     def _roster(self, srv, roster) -> list[dict]:
         """The host's players, each with the address the master would ban: for P2P and relay
@@ -352,7 +400,8 @@ class MasterState:
         with self.lock:
             servers = [{"id": s["id"], "name": s["name"], "host_name": s["host_name"], "host_ip": s["public_ip"],
                         "players": [dict(p) for p in s["roster"]]} for s in self.servers.values()]
-        return 200, {"servers": servers, "bans": list(self.bans.entries), "you": ip}
+        return 200, {"servers": servers, "bans": list(self.bans.entries), "name_colors": list(self.colors.entries),
+                     "you": ip}
 
     def ban(self, body: dict, ip) -> tuple[int, dict]:
         if not self.mod.is_admin(ip):
@@ -384,6 +433,25 @@ class MasterState:
             return 404, {"error": f"{spec} isn't banned"}
         log.info("%s unbanned %s", ip, spec)
         return 200, {"ok": True}
+
+    def set_color(self, body: dict, ip) -> tuple[int, dict]:
+        """Give a name a color ("#RRGGBB" or "rainbow"), or take it away (color "")."""
+        if not self.mod.is_admin(ip):
+            return 403, {"error": "not an admin on this master"}
+        name, color = _clip(body.get("name"), 32), _clip(body.get("color"), 16)
+        if not P.name_key(name):
+            return 400, {"error": "give a name"}
+        with self.lock:
+            if not color:
+                if not self.colors.remove(name):
+                    return 404, {"error": f"{name} has no custom color"}
+                log.info("%s removed the color of %s", ip, name)
+                return 200, {"ok": True}
+            if not P.clean_color(color):
+                return 400, {"error": f"{color!r} isn't a color: use #RRGGBB or rainbow"}
+            entry = self.colors.set(name, color)
+        log.info("%s set the color of %s to %s", ip, entry["name"], entry["color"])
+        return 200, {"ok": True, "name_color": entry}
 
     def banned(self, ip):
         """The ban covering this viewer, unless they're an admin."""
@@ -447,6 +515,7 @@ class MasterState:
         self.refresh_public_ip()
         self.mod.reload()
         self.bans.reload()
+        self.colors.reload()
         now = time.time()
         with self.lock:
             for sid in [k for k, s in self.servers.items() if now - s["last_seen"] > P.SERVER_TTL]:
@@ -524,6 +593,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(*self.state.ban(body, self.client_ip()))
         if path == "/api/admin/unban":
             return self._send(*self.state.unban(body, self.client_ip()))
+        if path == "/api/admin/color":
+            return self._send(*self.state.set_color(body, self.client_ip()))
         if len(parts) == 5 and parts[1:3] == ["api", "servers"]:
             if parts[4] == "heartbeat":
                 return self._send(*self.state.heartbeat(parts[3], body))

@@ -215,9 +215,18 @@ class App:
         self.admin_status = ttk.Label(top, text="")
         self.admin_status.pack(side="left", padx=10)
 
-        ttk.Label(f, text="Hosts and players (select one to fill in its address)").pack(anchor="w", pady=(8, 0))
+        # sub-tabs: Bans first, then Customization
+        sub = ttk.Notebook(f)
+        sub.pack(fill="both", expand=True, pady=(8, 0))
+        bans = ttk.Frame(sub, padding=6)
+        sub.add(bans, text="Bans")
+        custom = ttk.Frame(sub, padding=6)
+        sub.add(custom, text="Customization")
+        self._build_customization(custom)
+
+        ttk.Label(bans, text="Hosts and players (select one to fill in its address)").pack(anchor="w", pady=(4, 0))
         cols = ("who", "name", "server", "ip", "via")
-        self.people = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse", height=7)
+        self.people = ttk.Treeview(bans, columns=cols, show="headings", selectmode="browse", height=7)
         for c, w in zip(cols, (60, 150, 200, 150, 70)):
             self.people.heading(c, text={"ip": "IP address"}.get(c, c.title()))
             self.people.column(c, width=w, anchor="w")
@@ -234,15 +243,112 @@ class App:
         self.ban_reason.pack(side="left", padx=4, fill="x", expand=True)
         ttk.Button(form, text="Ban", command=self._ban).pack(side="left")
 
-        ttk.Label(f, text="Bans (banning an address again replaces its message)").pack(anchor="w", pady=(8, 0))
+        ttk.Label(bans, text="Bans (banning an address again replaces its message)").pack(anchor="w", pady=(8, 0))
         cols = ("ip", "name", "reason", "at")
-        self.bans_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse", height=5)
+        self.bans_tree = ttk.Treeview(bans, columns=cols, show="headings", selectmode="browse", height=5)
         for c, w, t in zip(cols, (150, 130, 300, 130), ("IP address", "Name", "Message", "When")):
             self.bans_tree.heading(c, text=t)
             self.bans_tree.column(c, width=w, anchor="w")
         self.bans_tree.pack(fill="both", expand=True, pady=4)
         self.bans_tree.bind("<<TreeviewSelect>>", self._ban_pick)
-        ttk.Button(f, text="Unban selected", command=self._unban).pack(anchor="e")
+        ttk.Button(bans, text="Unban selected", command=self._unban).pack(anchor="e")
+
+    def _build_customization(self, f):
+        ttk.Label(f, text="Custom name colors, shown in chat and the player list on every server on this master. "
+                          "Anyone using the name gets the color, so reserve names you color in blocked_names.",
+                  wraplength=760, justify="left").pack(anchor="w")
+        cols = ("name", "color")
+        self.colors_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse", height=8)
+        for c, w, t in zip(cols, (220, 160), ("Name", "Color")):
+            self.colors_tree.heading(c, text=t)
+            self.colors_tree.column(c, width=w, anchor="w")
+        self.colors_tree.pack(fill="both", expand=True, pady=6)
+        self.colors_tree.bind("<<TreeviewSelect>>", self._color_pick)
+
+        form = ttk.Frame(f)
+        form.pack(fill="x", pady=4)
+        ttk.Label(form, text="Name").pack(side="left")
+        self.color_name = ttk.Combobox(form, width=20)
+        self.color_name.pack(side="left", padx=4)
+        ttk.Label(form, text="Color").pack(side="left", padx=(8, 0))
+        self.color_value = ttk.Entry(form, width=10)
+        self.color_value.pack(side="left", padx=4)
+        ttk.Button(form, text="Pick...", command=self._choose_color).pack(side="left")
+        ttk.Button(form, text="Rainbow", command=lambda: self._set_color_field("rainbow")).pack(side="left", padx=4)
+        for w in (self.color_name, self.color_value):
+            w.bind("<KeyRelease>", lambda e: self._preview_color())
+        self.color_name.bind("<<ComboboxSelected>>", lambda e: self._preview_color())
+
+        prev = ttk.Frame(f)
+        prev.pack(fill="x", pady=4)
+        ttk.Label(prev, text="Preview").pack(side="left")
+        self.color_preview = tk.Text(prev, height=1, width=32, bg="#1E1E1E", relief="flat", padx=8, pady=4,
+                                     font=("TkDefaultFont", 12, "bold"), state="disabled", cursor="arrow")
+        self.color_preview.pack(side="left", padx=6)
+        ttk.Button(prev, text="Set color", command=self._apply_color).pack(side="right")
+        ttk.Button(prev, text="Remove selected", command=self._remove_color).pack(side="right", padx=4)
+        ttk.Label(f, foreground="gray", text="Colors are #RRGGBB hex values (like #FF4040) or rainbow. "
+                                            "Players see changes within a few seconds.").pack(anchor="w")
+
+    def _set_color_field(self, value):
+        self.color_value.delete(0, "end")
+        self.color_value.insert(0, value)
+        self._preview_color()
+
+    def _choose_color(self):
+        from tkinter import colorchooser
+        current = self.color_value.get().strip()
+        _rgb, hexcolor = colorchooser.askcolor(color=current if current.startswith("#") else None,
+                                               title="Name color")
+        if hexcolor:
+            self._set_color_field(hexcolor.upper())
+
+    def _preview_color(self):
+        from . import protocol as P
+        name = self.color_name.get().strip() or "Name"
+        color = P.clean_color(self.color_value.get())
+        t = self.color_preview
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        if color == "rainbow":
+            import colorsys
+            for i, ch in enumerate(name):
+                r, g, b = colorsys.hsv_to_rgb(i / max(len(name), 1), 0.7, 1)
+                tag = f"c{i}"
+                t.tag_configure(tag, foreground=f"#{int(r * 255):02X}{int(g * 255):02X}{int(b * 255):02X}")
+                t.insert("end", ch, tag)
+        else:
+            t.tag_configure("one", foreground=color or "#FFFFFF")
+            t.insert("end", name, "one")
+        t.configure(state="disabled")
+
+    def _color_pick(self, _event=None):
+        sel = self.colors_tree.selection()
+        if sel:
+            name, color = self.colors_tree.item(sel[0], "values")
+            self.color_name.set(name)
+            self._set_color_field(color)
+
+    def _apply_color(self):
+        from . import protocol as P
+        name, color = self.color_name.get().strip(), P.clean_color(self.color_value.get())
+        if not name:
+            messagebox.showinfo("Name color", "Type or pick a name.")
+            return
+        if not color:
+            messagebox.showinfo("Name color", "Use a #RRGGBB hex color (like #FF4040), Pick..., or Rainbow.")
+            return
+        api = MasterAPI(self.cfg["master_url"])
+        self._admin_call(f"name color of {name}: {color}", api.set_color, name, color)
+
+    def _remove_color(self):
+        sel = self.colors_tree.selection()
+        if not sel:
+            messagebox.showinfo("Name color", "Select a name first.")
+            return
+        name = self.colors_tree.item(sel[0], "values")[0]
+        api = MasterAPI(self.cfg["master_url"])
+        self._admin_call(f"removed the name color of {name}", api.set_color, name, "")
 
     def _show_admin(self, data):
         if data is None:
@@ -266,6 +372,15 @@ class App:
             self.bans_tree.insert("", "end", iid=b["ip"], values=(b["ip"], b.get("name", ""), b.get("reason", ""),
                                                                   b.get("at", "")))
         self.admin_status.configure(text=f"admin on {self.cfg['master_url']} (it sees you as {data.get('you')})")
+        self.colors_tree.delete(*self.colors_tree.get_children())
+        for i, c in enumerate(data.get("name_colors", [])):
+            tag = f"color{i}"
+            fg = c["color"] if c["color"].startswith("#") else "#FFD24A"
+            self.colors_tree.tag_configure(tag, foreground=fg, background="#1E1E1E")
+            self.colors_tree.insert("", "end", values=(c["name"], c["color"]), tags=(tag,))
+        names = {s.get("host_name", "") for s in data.get("servers", [])}
+        names |= {p.get("name", "") for s in data.get("servers", []) for p in s.get("players", [])}
+        self.color_name.configure(values=sorted(n for n in names if n))
 
     def _admin_pick(self, _event=None):
         sel = self.people.selection()

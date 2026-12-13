@@ -11,8 +11,8 @@
 #
 # Moderation (blocked names, admin IPs): edit master-data/moderation.json, created
 # from master-data/moderation.example.json on the first run. The master re-reads it
-# within 5 seconds of a save; no restart needed. Bans made from the launcher's Admin
-# tab are saved in master-data/bans.json.
+# within 5 seconds of a save; no restart needed. Bans and name colors made from the
+# launcher's Admin tab are saved in master-data/bans.json and name_colors.json.
 #
 # Environment overrides: HTTP_PORT (8780), UDP_PORT (8781).
 # Firewall: open UDP $UDP_PORT, plus TCP 80+443 with --domain or TCP $HTTP_PORT without.

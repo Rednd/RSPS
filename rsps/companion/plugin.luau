@@ -160,6 +160,44 @@ task.spawn(function()
 	end
 end)
 
+-- Custom name colors from the master's admins ("#RRGGBB" or "rainbow"), matched like the
+-- master matches names: case, spaces and symbols ignored. The companion's client script
+-- shows them in chat and the player list.
+local colors: { [string]: string } = {}
+local function nameKey(name: string): string
+	return (string.lower(name):gsub("[^%w\128-\255]", ""))
+end
+local function applyColor(p: Player)
+	local name = p:GetAttribute("RSPSName")
+	local color = colors[nameKey(type(name) == "string" and name ~= "" and name or p.Name)]
+	if p:GetAttribute("RSPSColor") ~= color then
+		p:SetAttribute("RSPSColor", color)
+	end
+end
+task.spawn(function()
+	while true do
+		local data = request("GET", "/colors")
+		if type(data) == "table" and type(data.colors) == "table" then
+			local fresh = {}
+			for _, c in data.colors do
+				if type(c) == "table" and type(c[1]) == "string" and type(c[2]) == "string" then
+					fresh[c[1]] = c[2]
+				end
+			end
+			colors = fresh
+			for _, p in Players:GetPlayers() do
+				applyColor(p)
+			end
+		end
+		task.wait(3)
+	end
+end)
+Players.PlayerAdded:Connect(function(p)
+	p:GetAttributeChangedSignal("RSPSName"):Connect(function()
+		applyColor(p)
+	end)
+end)
+
 Players.PlayerAdded:Connect(claimName)
 for _, p in Players:GetPlayers() do
 	task.spawn(claimName, p)

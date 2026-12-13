@@ -75,6 +75,7 @@ class HostTunnel(asyncio.DatagramProtocol):
         self.public_ep = None
         self.blocked_names: list[str] = []   # from the master's moderation file
         self.banned: list[dict] = []          # the master's IP bans: [{"ip", "reason"}]
+        self.name_colors: list[dict] = []     # admins' custom name colors: [{"name", "color"}]
         self._tasks: list[asyncio.Task] = []
 
     # lifecycle

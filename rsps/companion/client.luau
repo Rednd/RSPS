@@ -37,8 +37,29 @@ local function nameOf(p: Player): string
 	return p.DisplayName
 end
 
-local function prefix(name: string): string
-	return ('<font color="%s"><b>%s</b></font>'):format(colorFor(name), escape(name))
+-- Each letter a step around the color wheel; `offset` (0-1) turns the wheel.
+local function rainbow(name: string, offset: number): string
+	local ok, out = pcall(function()
+		local parts, n, i = {}, math.max(utf8.len(name) or 1, 1), 0
+		for _, code in utf8.codes(name) do
+			local color = Color3.fromHSV((i / n + offset) % 1, 0.7, 1)
+			table.insert(parts, ('<font color="#%s">%s</font>'):format(color:ToHex(), escape(utf8.char(code))))
+			i += 1
+		end
+		return table.concat(parts)
+	end)
+	return ok and out or escape(name)
+end
+
+-- A name in rich text: the admin-set color ("#RRGGBB" or "rainbow") if the player has one,
+-- otherwise a color picked from the name.
+local function prefix(name: string, p: Player?, offset: number?): string
+	local custom = p and p:GetAttribute("RSPSColor")
+	if custom == "rainbow" then
+		return "<b>" .. rainbow(name, offset or 0) .. "</b>"
+	end
+	local color = type(custom) == "string" and custom:match("^#%x%x%x%x%x%x$") or colorFor(name)
+	return ('<font color="%s"><b>%s</b></font>'):format(color, escape(name))
 end
 
 -- Studio names every player Player1, Player2, ..., and no script (not even the RSPS plugin)
@@ -96,7 +117,7 @@ TextChatService.OnIncomingMessage = function(message: TextChatMessage)
 	local source = message.TextSource
 	if source and source.UserId == localPlayer.UserId then
 		props = Instance.new("TextChatMessageProperties")
-		props.PrefixText = prefix(nameOf(localPlayer)) .. ":"
+		props.PrefixText = prefix(nameOf(localPlayer), localPlayer) .. ":"
 	elseif message.PrefixText and swapNames(message.PrefixText) ~= message.PrefixText then
 		props = Instance.new("TextChatMessageProperties")
 		props.PrefixText = swapNames(message.PrefixText)
@@ -122,7 +143,10 @@ show.OnClientEvent:Connect(function(msg: any)
 		local p = msg.player
 		if p ~= localPlayer then
 			channel:DisplaySystemMessage(
-				('%s: <font color="#FFFFFF">%s</font>'):format(prefix(tostring(msg.name)), escape(msg.text))
+				('%s: <font color="#FFFFFF">%s</font>'):format(
+					prefix(tostring(msg.name), typeof(p) == "Instance" and p:IsA("Player") and p or nil),
+					escape(msg.text)
+				)
 			)
 		end
 		-- the sender's own bubble already comes from Studio's local copy of the message
@@ -210,7 +234,9 @@ local function statNames(): { string }
 end
 
 local dirty = true
+local rainbowRows: { { label: TextLabel, player: Player, suffix: string } } = {}
 local function rebuild()
+	table.clear(rainbowRows)
 	for _, c in frame:GetChildren() do
 		if c:IsA("Frame") then
 			c:Destroy()
@@ -242,7 +268,11 @@ local function rebuild()
 	for i, p in list do
 		local r = row(i)
 		local name = nameOf(p)
-		label(r, prefix(name) .. (p == localPlayer and ' <font color="#AAAAAA">(you)</font>' or ""), NAME_W, true, false)
+		local suffix = p == localPlayer and ' <font color="#AAAAAA">(you)</font>' or ""
+		local l = label(r, prefix(name, p) .. suffix, NAME_W, true, false)
+		if p:GetAttribute("RSPSColor") == "rainbow" then
+			table.insert(rainbowRows, { label = l, player = p, suffix = suffix })
+		end
 		local ls = p:FindFirstChild("leaderstats")
 		for _, s in stats do
 			local v = ls and ls:FindFirstChild(s)
@@ -258,6 +288,7 @@ end
 
 local function watch(p: Player)
 	p:GetAttributeChangedSignal("RSPSName"):Connect(markDirty)
+	p:GetAttributeChangedSignal("RSPSColor"):Connect(markDirty)
 	p.ChildAdded:Connect(markDirty)
 	p.DescendantAdded:Connect(function(d)
 		if d:IsA("ValueBase") then
@@ -347,5 +378,10 @@ while true do
 	if dirty then
 		rebuild()
 	end
-	task.wait(0.25)
+	-- rainbow names drift slowly around the color wheel
+	local offset = (os.clock() * 0.15) % 1
+	for _, row in rainbowRows do
+		row.label.Text = prefix(nameOf(row.player), row.player, offset) .. row.suffix
+	end
+	task.wait(0.1)
 end
