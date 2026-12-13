@@ -207,7 +207,7 @@ def build_parser():
                         "own LAN are shown to outside players at this address instead of their LAN IP")
     m.add_argument("--moderation", metavar="FILE",
                    help="JSON file of blocked names and admin addresses (re-read when it changes; "
-                        "see deploy/moderation.example.json)")
+                        "see master-data/moderation.example.json)")
     m.add_argument("-v", "--verbose", action="store_true")
     m.set_defaults(fn=cmd_master)
 

@@ -10,7 +10,7 @@
 # container, so it is also the update command.
 #
 # Moderation (blocked names, admin IPs): edit master-data/moderation.json, created
-# from deploy/moderation.example.json on the first run. The master re-reads it
+# from master-data/moderation.example.json on the first run. The master re-reads it
 # within 5 seconds of a save; no restart needed.
 #
 # Environment overrides: HTTP_PORT (8780), UDP_PORT (8781).
@@ -66,7 +66,7 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 DATA="$PWD/master-data"
 mkdir -p "$DATA"
 if [ ! -e "$DATA/moderation.json" ]; then
-	cp deploy/moderation.example.json "$DATA/moderation.json"
+	cp "$DATA/moderation.example.json" "$DATA/moderation.json"
 	echo "==> created $DATA/moderation.json (blocked names, admin IPs)"
 fi
 chmod a+rx "$DATA" && chmod a+r "$DATA/moderation.json" # the container runs as nobody

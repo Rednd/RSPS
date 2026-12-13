@@ -229,7 +229,7 @@ The master can reserve names and give chosen addresses admin rights, from a JSON
 }
 ```
 
-- **With Docker,** edit `master-data/moderation.json` in your checkout. `master-start.sh` creates it on the first run (from `deploy/moderation.example.json`) and mounts it into the container. Without Docker, run `python rsps.py master --moderation moderation.json`.
+- **With Docker,** edit `master-data/moderation.json` in your checkout. `master-start.sh` creates it on the first run (from `master-data/moderation.example.json`) and mounts it into the container. Without Docker, run `python rsps.py master --moderation moderation.json`.
 - **Changes apply within 5 seconds** of saving, with no restart. The log shows `moderation: N blocked name(s), N admin address(es)`, or a warning if the file isn't valid JSON (the previous settings stay in force).
 - **`blocked_names`:** nobody but an admin can join or host on this master under these names, or take them in-game with `/nick`. Case, spaces and symbols are ignored, so `Rednd` also blocks `R e d_n.d`, and `*` matches anything: `*admin*` blocks `SuperAdmin1`.
 - **`admins`:** IP addresses, or ranges like `192.168.1.0/24`, as the master sees them. An admin's own public IP works from outside. **On the master's own network,** the master sees you by your LAN address, so list that (or your whole LAN range).
