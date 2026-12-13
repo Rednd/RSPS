@@ -104,7 +104,7 @@ end)
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(250, 142)
+panel.Size = UDim2.fromOffset(340, 142)
 panel.BackgroundColor3 = Color3.fromRGB(18, 18, 21)
 panel.BackgroundTransparency = 0.1
 panel.BorderSizePixel = 0
@@ -133,6 +133,7 @@ local function label(parent: Instance, value: string, size: UDim2, align: Enum.T
 	t.TextColor3 = Color3.new(1, 1, 1)
 	t.TextXAlignment = align
 	t.Text = value
+	t.TextTruncate = Enum.TextTruncate.AtEnd -- never run on under the buttons
 	t.Parent = parent
 	return t
 end
@@ -144,8 +145,9 @@ local function settingRow(order: number, name: string, hint: string, onStep: (nu
 	row.Size = UDim2.new(1, 0, 0, 38)
 	row.LayoutOrder = order
 	row.Parent = panel
-	label(row, name, UDim2.new(1, -112, 0, 20), Enum.TextXAlignment.Left).Name = "Label"
-	local sub = label(row, hint, UDim2.new(1, -112, 0, 14), Enum.TextXAlignment.Left)
+	-- text on the left, the [-] value [+] controls in the right 110 px, with a gap between
+	label(row, name, UDim2.new(1, -122, 0, 20), Enum.TextXAlignment.Left).Name = "Label"
+	local sub = label(row, hint, UDim2.new(1, -122, 0, 14), Enum.TextXAlignment.Left)
 	sub.Name = "Hint"
 	sub.Position = UDim2.fromOffset(0, 21)
 	sub.TextSize = 11
