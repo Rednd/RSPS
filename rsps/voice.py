@@ -244,20 +244,22 @@ class VoiceControl:
     """Settings shared between the GUI/CLI and a running VoiceEngine (thread-safe enough:
     plain attribute reads/writes)."""
 
-    def __init__(self, muted=False, threshold=400.0, volume=100):
+    def __init__(self, muted=False, threshold=400.0, volume=100, mic_volume=100):
         self.muted = muted
         self.threshold = threshold      # mic level (RMS of 16-bit samples) that counts as speech
         self.volume = clean_volume(volume)   # everyone else's voices, in percent of normal
+        self.mic_volume = clean_volume(mic_volume)   # how loud you are to others, in percent
         self.engine: VoiceEngine | None = None
         # called (from the network thread) after the in-game panel changes threshold or volume
         self.on_change = None
 
     def settings(self) -> dict:
-        """Sensitivity step and volume, as the in-game panel shows them."""
-        return {"sens": sensitivity_level(self.threshold), "vol": self.volume}
+        """Sensitivity step, voice volume and mic volume, as the in-game panel shows them."""
+        return {"sens": sensitivity_level(self.threshold), "vol": self.volume, "gain": self.mic_volume}
 
     def apply(self, wanted: dict) -> bool:
-        """Apply {"sens": 1-10, "vol": percent} from the in-game panel. True if anything changed."""
+        """Apply {"sens": 1-10, "vol": percent, "gain": percent} from the in-game panel.
+        True if anything changed."""
         changed = False
         sens = wanted.get("sens")
         if isinstance(sens, int) and not isinstance(sens, bool) and sens != sensitivity_level(self.threshold):
@@ -266,6 +268,10 @@ class VoiceControl:
         vol = wanted.get("vol")
         if isinstance(vol, (int, float)) and not isinstance(vol, bool) and clean_volume(vol) != self.volume:
             self.volume = clean_volume(vol)
+            changed = True
+        gain = wanted.get("gain")
+        if isinstance(gain, (int, float)) and not isinstance(gain, bool) and clean_volume(gain) != self.mic_volume:
+            self.mic_volume = clean_volume(gain)
             changed = True
         if changed and self.on_change:
             try:
@@ -361,6 +367,10 @@ class VoiceEngine:
             return
         self.sending = True
         self._seq += 1
+        g = self.control.mic_volume / 100       # your mic volume (speech detection uses the raw level)
+        if g != 1:
+            samples = array.array("h", (32767 if v > 32767 else -32768 if v < -32768 else v
+                                        for v in (int(x * g) for x in samples)))
         self.send(encode_frame(self._seq, samples, self._state))
 
     def _meter(self, level: float):

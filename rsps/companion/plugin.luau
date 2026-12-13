@@ -187,8 +187,8 @@ if hello.voice == true then
 			lastToggle[p] = nil
 		end)
 	end
-	-- the voice panel's mic sensitivity (1-10) and voice volume (percent): passed to the
-	-- player's launcher, which applies and remembers them
+	-- the voice panel's mic sensitivity (1-10), voice volume and mic volume (percent): passed
+	-- to the player's launcher, which applies and remembers them
 	if not ReplicatedStorage:FindFirstChild("RSPSVoiceSettings") then
 		local change = Instance.new("RemoteEvent")
 		change.Name = "RSPSVoiceSettings"
@@ -201,7 +201,7 @@ if hello.voice == true then
 			end
 			lastChange[p] = now
 			local token = p:GetAttribute("RSPSToken")
-			if type(token) ~= "string" or (kind ~= "sens" and kind ~= "vol") or type(value) ~= "number"
+			if type(token) ~= "string" or (kind ~= "sens" and kind ~= "vol" and kind ~= "gain") or type(value) ~= "number"
 				or value ~= value then
 				return
 			end
@@ -209,6 +209,7 @@ if hello.voice == true then
 			if type(data) == "table" and type(data.settings) == "table" then
 				p:SetAttribute("RSPSSens", data.settings[1])
 				p:SetAttribute("RSPSVol", data.settings[2])
+				p:SetAttribute("RSPSGain", data.settings[3])
 			end
 		end)
 		Players.PlayerRemoving:Connect(function(p)
@@ -253,11 +254,15 @@ if hello.voice == true then
 					local set = type(data.settings) == "table" and t and data.settings[t]
 					local sens = type(set) == "table" and set[1] or nil
 					local vol = type(set) == "table" and set[2] or nil
+					local gain = type(set) == "table" and set[3] or nil
 					if p:GetAttribute("RSPSSens") ~= sens then
 						p:SetAttribute("RSPSSens", sens)
 					end
 					if p:GetAttribute("RSPSVol") ~= vol then
 						p:SetAttribute("RSPSVol", vol)
+					end
+					if p:GetAttribute("RSPSGain") ~= gain then
+						p:SetAttribute("RSPSGain", gain)
 					end
 				end
 			end

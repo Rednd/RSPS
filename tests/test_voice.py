@@ -162,20 +162,22 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
 
         # the in-game panel: the launcher reports its settings, and the host can change them
         alice.voice_control.threshold, alice.voice_control.volume = 400, 100
-        await self.wait_for(lambda: session.voice_settings == {"sens": 6, "vol": 100})
-        self.assertEqual(self.host.voice_settings(), {token: [6, 100]})
+        await self.wait_for(lambda: session.voice_settings == {"sens": 6, "vol": 100, "gain": 100})
+        self.assertEqual(self.host.voice_settings(), {token: [6, 100, 100]})
         changed = []
         alice.voice_control.on_change = changed.append
-        self.assertEqual(self.host.set_voice_settings(token, {"sens": 8}), [8, 100])
-        self.assertEqual(self.host.set_voice_settings(token, {"vol": 500}), [8, 200])   # pending: both kept
-        self.assertEqual(self.host.voice_settings(), {token: [8, 200]})
+        self.assertEqual(self.host.set_voice_settings(token, {"sens": 8}), [8, 100, 100])
+        self.assertEqual(self.host.set_voice_settings(token, {"vol": 500}), [8, 200, 100])   # pending: kept
+        self.assertEqual(self.host.set_voice_settings(token, {"gain": 70}), [8, 200, 70])
+        self.assertEqual(self.host.voice_settings(), {token: [8, 200, 70]})
         await self.wait_for(lambda: session.settings_request is None)
-        self.assertEqual((alice.voice_control.threshold, alice.voice_control.volume), (200, 200))
-        self.assertEqual(session.voice_settings, {"sens": 8, "vol": 200})
+        ctl = alice.voice_control
+        self.assertEqual((ctl.threshold, ctl.volume, ctl.mic_volume), (200, 200, 70))
+        self.assertEqual(session.voice_settings, {"sens": 8, "vol": 200, "gain": 70})
         self.assertTrue(changed)
         # a change in the launcher shows up on the host too
         alice.voice_control.volume = 50
-        await self.wait_for(lambda: session.voice_settings == {"sens": 8, "vol": 50})
+        await self.wait_for(lambda: session.voice_settings == {"sens": 8, "vol": 50, "gain": 70})
         self.assertIsNone(self.host.set_voice_settings(token, {}))
         self.assertIsNone(self.host.set_voice_settings(token, {"sens": "loud"}))
 
@@ -256,14 +258,34 @@ class Engine(unittest.TestCase):
         self.assertEqual([V.sensitivity_level(V.threshold_for(n)) for n in range(1, 11)], list(range(1, 11)))
         self.assertEqual((V.clean_volume(-5), V.clean_volume(999), V.clean_volume(149.6)), (0, 200, 150))
         changes = []
-        ctl = V.VoiceControl(threshold=450, volume=80)
+        ctl = V.VoiceControl(threshold=450, volume=80, mic_volume=120)
         ctl.on_change = changes.append
-        self.assertEqual(ctl.settings(), {"sens": 6, "vol": 80})
+        self.assertEqual(ctl.settings(), {"sens": 6, "vol": 80, "gain": 120})
         self.assertFalse(ctl.apply({"sens": 6, "vol": 80}))      # no change: threshold 450 kept
         self.assertEqual((ctl.threshold, changes), (450, []))
-        self.assertTrue(ctl.apply({"sens": 8, "vol": 300, "bogus": 1}))
-        self.assertEqual((ctl.threshold, ctl.volume, len(changes)), (200, 200, 1))
-        self.assertFalse(ctl.apply({"sens": "8", "vol": True}))   # wrong types are ignored
+        self.assertTrue(ctl.apply({"sens": 8, "vol": 300, "gain": 50, "bogus": 1}))
+        self.assertEqual((ctl.threshold, ctl.volume, ctl.mic_volume, len(changes)), (200, 200, 50, 1))
+        self.assertFalse(ctl.apply({"sens": "8", "vol": True, "gain": None}))   # wrong types are ignored
+
+    def test_mic_volume(self):
+        sent = []
+        ctl = V.VoiceControl(threshold=400)
+        e = V.VoiceEngine(sent.append, ctl, log=lambda m: None)
+        speech = array.array("h", [2000, -2000] * (V.FRAME // 2)).tobytes()
+
+        def peak(mic_volume):
+            ctl.mic_volume = mic_volume
+            e._state = [0, 0]
+            e._on_input(speech, V.FRAME, None, None)
+            return max(abs(x) for x in V.decode_frame(sent[-1])[1][V.FRAME // 2:])
+
+        normal, loud, quiet = peak(100), peak(200), peak(50)
+        self.assertAlmostEqual(loud / normal, 2, delta=0.15)
+        self.assertAlmostEqual(quiet / normal, 0.5, delta=0.1)
+        ctl.mic_volume, n = 0, len(sent)
+        e._state = [0, 0]
+        e._on_input(speech, V.FRAME, None, None)     # 0%: still detected as speech, but silent
+        self.assertEqual(max(abs(x) for x in V.decode_frame(sent[n])[1]), 0)
 
 
 if __name__ == "__main__":

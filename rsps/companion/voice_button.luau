@@ -11,8 +11,9 @@
 -- how loud the audio they're sending is as RSPSMic (0-100), so the icon fills up
 -- while the mic is picking them up, like Roblox's own voice chat. Every player has
 -- these, so the same icons show above other players' heads. The player's launcher
--- settings come back as RSPSSens (mic sensitivity, 1-10) and RSPSVol (voice volume,
--- percent); the panel changes them through the RSPSVoiceSettings remote.
+-- settings come back as RSPSSens (mic sensitivity, 1-10), RSPSGain (mic volume, percent)
+-- and RSPSVol (voice volume, percent); the panel changes them through the
+-- RSPSVoiceSettings remote.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -103,7 +104,7 @@ end)
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(250, 98)
+panel.Size = UDim2.fromOffset(250, 142)
 panel.BackgroundColor3 = Color3.fromRGB(18, 18, 21)
 panel.BackgroundTransparency = 0.1
 panel.BorderSizePixel = 0
@@ -183,14 +184,16 @@ local function current(kind: string): number?
 	if askedAt[kind] and os.clock() - askedAt[kind] < 1.5 then
 		return shown[kind]
 	end
-	local v = localPlayer:GetAttribute(if kind == "sens" then "RSPSSens" else "RSPSVol")
+	local attr = if kind == "sens" then "RSPSSens" elseif kind == "gain" then "RSPSGain" else "RSPSVol"
+	local v = localPlayer:GetAttribute(attr)
 	return if type(v) == "number" then v else nil
 end
 
-local sensValue: TextLabel, volValue: TextLabel
+local sensValue: TextLabel, gainValue: TextLabel, volValue: TextLabel
 
 local function showValues()
 	sensValue.Text = if shown.sens then tostring(shown.sens) else "-"
+	gainValue.Text = if shown.gain then tostring(shown.gain) .. "%" else "-"
 	volValue.Text = if shown.vol then tostring(shown.vol) .. "%" else "-"
 end
 
@@ -213,7 +216,10 @@ end
 sensValue = settingRow(1, "Mic sensitivity", "higher picks up quieter speech", function(d)
 	step("sens", d)
 end)
-volValue = settingRow(2, "Voice volume", "everyone else, for you", function(d)
+gainValue = settingRow(2, "Mic volume", "how loud you are to others", function(d)
+	step("gain", d)
+end)
+volValue = settingRow(3, "Voice volume", "everyone else, for you", function(d)
 	step("vol", d)
 end)
 
@@ -227,7 +233,7 @@ local function refresh()
 	if not gear.Visible then
 		panel.Visible = false
 	end
-	shown.sens, shown.vol = current("sens"), current("vol")
+	shown.sens, shown.gain, shown.vol = current("sens"), current("gain"), current("vol")
 	showValues()
 end
 
@@ -249,6 +255,7 @@ localPlayer:GetAttributeChangedSignal("RSPSVoice"):Connect(refresh)
 localPlayer:GetAttributeChangedSignal("RSPSMic"):Connect(refresh)
 localPlayer:GetAttributeChangedSignal("RSPSSens"):Connect(refresh)
 localPlayer:GetAttributeChangedSignal("RSPSVol"):Connect(refresh)
+localPlayer:GetAttributeChangedSignal("RSPSGain"):Connect(refresh)
 refresh()
 gui.Parent = localPlayer:WaitForChild("PlayerGui")
 

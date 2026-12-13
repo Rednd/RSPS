@@ -177,14 +177,14 @@ class CompanionAPI:
             muted = self.tunnel.toggle_mute(str(ev.get("token", ""))[:64])
             return 200, {"muted": muted}
         if url.path == "/rsps/voice_settings" and method == "POST":
-            # the in-game voice panel: {token, sens?, vol?}
+            # the in-game voice panel: {token, sens?, vol?, gain?}
             try:
                 ev = json.loads(body or b"{}")
             except ValueError:
                 ev = {}
             if not isinstance(ev, dict):
                 ev = {}
-            wanted = {k: ev[k] for k in ("sens", "vol") if k in ev}
+            wanted = {k: ev[k] for k in ("sens", "vol", "gain") if k in ev}
             return 200, {"settings": self.tunnel.set_voice_settings(str(ev.get("token", ""))[:64], wanted)}
         if url.path == "/rsps/log" and method == "POST":
             try:

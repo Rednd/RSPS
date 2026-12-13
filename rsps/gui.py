@@ -166,7 +166,7 @@ class App:
         from .voice import VoiceControl
         # mute is applied when joining; sensitivity and volume (Settings tab) apply live
         self.voice_ctl = VoiceControl(threshold=float(self.cfg["voice_threshold"]),
-                                      volume=self.cfg["voice_volume"])
+                                      volume=self.cfg["voice_volume"], mic_volume=self.cfg["voice_mic_volume"])
         vrow = ttk.Frame(f)
         vrow.pack(fill="x", pady=(6, 0))
         self.voice_on = tk.BooleanVar(value=bool(self.cfg["voice_chat"]))
@@ -662,12 +662,18 @@ class App:
         self.voice_sens = tk.IntVar(value=V.sensitivity_level(self.cfg["voice_threshold"]))
         ttk.Spinbox(live, from_=1, to=len(V.SENSITIVITY), width=4, state="readonly",
                     textvariable=self.voice_sens, command=self._voice_settings_changed).pack(side="left", padx=(6, 18))
-        ttk.Label(live, text="Voice volume of other players (%)").pack(side="left")
+        live2 = ttk.Frame(f)
+        live2.grid(row=r + 1, column=0, columnspan=2, sticky="w", pady=3)
+        ttk.Label(live2, text="Voice: your mic volume (%)").pack(side="left")
+        self.voice_gain = tk.IntVar(value=V.clean_volume(self.cfg["voice_mic_volume"]))
+        ttk.Spinbox(live2, from_=0, to=V.VOLUME_MAX, increment=V.VOLUME_STEP, width=5, state="readonly",
+                    textvariable=self.voice_gain, command=self._voice_settings_changed).pack(side="left", padx=(6, 18))
+        ttk.Label(live2, text="Voice volume of other players (%)").pack(side="left")
         self.voice_vol = tk.IntVar(value=V.clean_volume(self.cfg["voice_volume"]))
-        ttk.Spinbox(live, from_=0, to=V.VOLUME_MAX, increment=V.VOLUME_STEP, width=5, state="readonly",
+        ttk.Spinbox(live2, from_=0, to=V.VOLUME_MAX, increment=V.VOLUME_STEP, width=5, state="readonly",
                     textvariable=self.voice_vol, command=self._voice_settings_changed).pack(side="left", padx=6)
         btns = ttk.Frame(f)
-        btns.grid(row=r + 1, column=1, sticky="e", pady=8)
+        btns.grid(row=r + 2, column=1, sticky="e", pady=8)
         ttk.Button(btns, text="Show running Studio args", command=self._capture).pack(side="left", padx=4)
         ttk.Button(btns, text="Reset arg templates", command=self._reset_args).pack(side="left", padx=4)
         ttk.Button(btns, text="Save", command=self._save_settings).pack(side="left")
@@ -675,25 +681,29 @@ class App:
             "Studio's local server flags are undocumented and change between versions. If hosting or joining "
             "stops working after a Studio update: open any place in Studio, Test > Clients and Servers > Start, "
             "then press 'Show running Studio args' and copy the flags into the templates. "
-            "Placeholders: {port}, {place}, {server}.")).grid(row=r + 2, column=0, columnspan=2, sticky="w")
+            "Placeholders: {port}, {place}, {server}.")).grid(row=r + 3, column=0, columnspan=2, sticky="w")
 
     def _voice_settings_changed(self):
         # from the Settings tab: apply now (also mid-game) and remember
         from . import voice as V
         self.voice_ctl.threshold = float(V.threshold_for(self.voice_sens.get()))
         self.voice_ctl.volume = V.clean_volume(self.voice_vol.get())
+        self.voice_ctl.mic_volume = V.clean_volume(self.voice_gain.get())
         self._save_voice_settings()
 
     def _sync_voice_settings(self):
         # changes made in game (the voice panel) show up here and are remembered
         now = self.voice_ctl.settings()
-        if (now["sens"], now["vol"]) != (self.voice_sens.get(), self.voice_vol.get()):
+        if (now["sens"], now["vol"], now["gain"]) != (self.voice_sens.get(), self.voice_vol.get(),
+                                                      self.voice_gain.get()):
             self.voice_sens.set(now["sens"])
             self.voice_vol.set(now["vol"])
+            self.voice_gain.set(now["gain"])
             self._save_voice_settings()
 
     def _save_voice_settings(self):
-        vals = {"voice_threshold": int(self.voice_ctl.threshold), "voice_volume": self.voice_ctl.volume}
+        vals = {"voice_threshold": int(self.voice_ctl.threshold), "voice_volume": self.voice_ctl.volume,
+                "voice_mic_volume": self.voice_ctl.mic_volume}
         if all(self.cfg.get(k) == v for k, v in vals.items()):
             return
         self.cfg.update(vals)

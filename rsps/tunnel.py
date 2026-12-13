@@ -54,7 +54,7 @@ class HostSession:
         self.voice_muted = None    # mic state the player's launcher reports (None: unknown/old launcher)
         self.mic_level = 0         # how loud the audio they're sending is, 0-100, for their mic icon
         self.mute_request = None   # (wanted state, give up at) while asking the launcher to (un)mute
-        self.voice_settings = None # {"sens": 1-10, "vol": percent} the launcher reports
+        self.voice_settings = None # {"sens": 1-10, "vol": %, "gain": %} the launcher reports
         self.settings_request = None   # ({"sens"/"vol": wanted}, give up at), from the in-game panel
         self.admin = False         # joined with the master's admin ticket
         self.lan = False           # joined straight from the host's own network (no password)
@@ -273,9 +273,9 @@ class HostTunnel(asyncio.DatagramProtocol):
                 mic = report.get("mic")
                 if isinstance(mic, int):
                     s.mic_level = max(0, min(100, mic))
-                sens, vol = report.get("sens"), report.get("vol")
-                if isinstance(sens, int) and isinstance(vol, int):
-                    s.voice_settings = {"sens": sens, "vol": vol}
+                sens, vol, gain = report.get("sens"), report.get("vol"), report.get("gain")
+                if isinstance(sens, int) and isinstance(vol, int) and isinstance(gain, int):
+                    s.voice_settings = {"sens": sens, "vol": vol, "gain": gain}
                     if s.settings_request and all(s.voice_settings.get(k) == v
                                                   for k, v in s.settings_request[0].items()):
                         s.settings_request = None
@@ -311,19 +311,21 @@ class HostTunnel(asyncio.DatagramProtocol):
                 if s.authed and s.voice and s.name_claimed and s.voice_muted is not None}
 
     def voice_settings(self) -> dict[str, list[int]]:
-        """[sensitivity 1-10, volume %] of each named voice player whose launcher reports them,
-        by token. While a change from the in-game panel is on its way, report the new values."""
+        """[sensitivity 1-10, voice volume %, mic volume %] of each named voice player whose
+        launcher reports them, by token. While a change from the in-game panel is on its way,
+        report the new values."""
         out = {}
         for s in self.sessions.values():
             if s.authed and s.voice and s.name_claimed and s.voice_settings:
                 cur = {**s.voice_settings, **(s.settings_request[0] if s.settings_request else {})}
-                out[s.session.hex()] = [cur["sens"], cur["vol"]]
+                out[s.session.hex()] = [cur["sens"], cur["vol"], cur["gain"]]
         return out
 
     def set_voice_settings(self, token: str, wanted: dict):
-        """Ask a player's launcher to change its mic sensitivity ("sens", 1-10) and/or voice
-        volume ("vol", percent), from the in-game panel. Returns [sens, vol] as they'll be, or None
-        if that player isn't in voice chat (or their launcher can't change them)."""
+        """Ask a player's launcher to change its mic sensitivity ("sens", 1-10), voice volume
+        ("vol", percent) and/or mic volume ("gain", percent), from the in-game panel. Returns
+        [sens, vol, gain] as they'll be, or None if that player isn't in voice chat (or their
+        launcher can't change them)."""
         from . import voice as V
         s = next((s for s in self.sessions.values() if s.session.hex() == token), None)
         if not s or not s.authed or not s.voice or not s.voice_settings or not self.voice:
@@ -332,8 +334,9 @@ class HostTunnel(asyncio.DatagramProtocol):
         try:
             if "sens" in wanted:
                 clean["sens"] = max(1, min(len(V.SENSITIVITY), int(wanted["sens"])))
-            if "vol" in wanted:
-                clean["vol"] = V.clean_volume(wanted["vol"])
+            for key in ("vol", "gain"):
+                if key in wanted:
+                    clean[key] = V.clean_volume(wanted[key])
         except (TypeError, ValueError):
             return None
         if not clean:
@@ -342,7 +345,7 @@ class HostTunnel(asyncio.DatagramProtocol):
         s.settings_request = ({**pending, **clean}, time.time() + 5)
         self._push_settings(s, time.time())
         cur = {**s.voice_settings, **s.settings_request[0]}
-        return [cur["sens"], cur["vol"]]
+        return [cur["sens"], cur["vol"], cur["gain"]]
 
     def _push_settings(self, s: HostSession, now: float):
         wanted, until = s.settings_request
@@ -711,7 +714,7 @@ class ClientTunnel:
                 if self.voice_control.apply(settings):
                     now = self.voice_control.settings()
                     self.log(f"voice settings from the in-game panel: mic sensitivity {now['sens']}/10,"
-                             f" volume {now['vol']}%")
+                             f" mic volume {now['gain']}%, voice volume {now['vol']}%")
                 self._send_keepalive()
 
     def send_voice(self, payload: bytes):
