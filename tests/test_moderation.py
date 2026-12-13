@@ -77,7 +77,7 @@ class File(unittest.TestCase):
         self.assertTrue(m.is_admin(ADMIN))
 
     def test_example_file_loads(self):
-        m = Moderation(Path(__file__).parent.parent / "deploy" / "moderation.example.json")
+        m = Moderation(Path(__file__).parent.parent / "master-data" / "moderation.example.json")
         self.assertEqual((m.blocked, m.admins), ([], []))
 
 
