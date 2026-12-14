@@ -7,6 +7,7 @@ import os
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -341,6 +342,86 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.req("POST", "/rsps/datastore", big))[1]["ok"])
         self.tunnel.saves = None
         self.assertIn("error", (await self.req("POST", "/rsps/datastore", {"op": "get"}))[1])
+
+    async def test_shutdown_flag(self):
+        self.assertNotIn("shutdown", (await self.req("GET", "/rsps/departed"))[1])
+        self.api.shutdown = True
+        self.assertTrue((await self.req("GET", "/rsps/departed"))[1]["shutdown"])
+        await self.req("POST", "/rsps/log", {"event": "shutdown", "players": 1})
+        self.assertGreater(self.api.shutdown_ack, 0)
+        # reads don't count as saving; writes do
+        await self.req("POST", "/rsps/datastore", {"op": "get", "store": "S", "key": "k"})
+        self.assertEqual(self.api.last_save, 0)
+        await self.req("POST", "/rsps/datastore", {"op": "set", "store": "S", "key": "k", "value": 1})
+        self.assertGreater(self.api.last_save, 0)
+
+
+class SaveBeforeStop(unittest.IsolatedAsyncioTestCase):
+    """Stopping the host lets the game save everyone first."""
+
+    async def asyncSetUp(self):
+        from rsps import services
+        self.services = services
+        self.old = (services.SAVE_QUIET, services.SAVE_LIMIT, services.SAVE_NO_PLUGIN)
+        services.SAVE_QUIET, services.SAVE_LIMIT, services.SAVE_NO_PLUGIN = 0.4, 2.0, 0.8
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tunnel = HostTunnel(log=lambda m: None)
+        s = HostSession(b"a" * 8, "p2p")
+        s.authed = True
+        self.tunnel.sessions = {s.session: s}
+        self.tunnel.saves = PD.SaveStore(Path(self.tmp.name) / "Game.json")
+        self.api = companion.CompanionAPI(self.tunnel, 53640, True, lambda m: None, BASE + 5)
+        self.api.plugin_seen = True
+        self.logs = []
+
+    async def asyncTearDown(self):
+        self.services.SAVE_QUIET, self.services.SAVE_LIMIT, self.services.SAVE_NO_PLUGIN = self.old
+        self.tmp.cleanup()
+
+    async def run_stop(self, plugin):
+        task = asyncio.create_task(plugin())
+        t0 = asyncio.get_running_loop().time()
+        await self.services.save_before_stop(self.api, self.tunnel, self.logs.append)
+        task.cancel()
+        return asyncio.get_running_loop().time() - t0
+
+    async def test_waits_for_the_games_saves(self):
+        async def plugin():
+            while not self.api.shutdown:
+                await asyncio.sleep(0.05)
+            self.api.shutdown_ack = time.time()     # players removed
+            for i in range(3):                                      # the game saves them, a bit at a time
+                await asyncio.sleep(0.2)
+                self.tunnel.saves.handle({"op": "set", "store": "S", "key": f"k{i}", "value": i})
+                self.api.last_save = time.time()
+        took = await self.run_stop(plugin)
+        self.assertGreaterEqual(took, 0.6 + 0.4)                    # waited out the saves, then the quiet time
+        self.assertIn("player data saved", self.logs[-1])
+        self.assertEqual(self.tunnel.saves.key_count(), 3)
+        self.assertTrue(self.tunnel.saves.path.exists())            # and wrote them
+
+    async def test_plugin_never_answers(self):
+        async def plugin():
+            pass
+        took = await self.run_stop(plugin)
+        self.assertLess(took, 1.5)
+        self.assertIn("didn't answer", self.logs[-1])
+
+    async def test_game_keeps_saving(self):
+        async def plugin():
+            self.api.shutdown_ack = time.time()
+            while True:
+                await asyncio.sleep(0.1)
+                self.api.last_save = time.time()
+        took = await self.run_stop(plugin)
+        self.assertLess(took, 2.5)
+        self.assertIn("still saving", self.logs[-1])
+
+    async def test_nobody_playing(self):
+        self.tunnel.sessions = {}
+        self.assertLess(await self.run_stop(lambda: asyncio.sleep(0)), 0.1)
+        self.assertEqual(self.logs, [])
+        self.assertFalse(self.api.shutdown)
 
 
 if __name__ == "__main__":

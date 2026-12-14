@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape
@@ -117,6 +118,11 @@ class CompanionAPI:
         self.port = port
         self.server = None
         self.plugin_seen = False
+        # stopping with player data: the plugin removes everyone so the game's own leave-saves
+        # run, and says so (shutdown_ack); last_save is when the game last wrote player data
+        self.shutdown = False
+        self.shutdown_ack = 0.0
+        self.last_save = 0.0
 
     async def start(self):
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
@@ -180,6 +186,11 @@ class CompanionAPI:
             if not isinstance(req, dict):
                 return 400, {"error": "bad request"}
             result = saves.handle(req)
+            if self.debug:     # --studio-output: show the game's DataStore traffic too
+                self.log(f"player data: {req.get('op')} {req.get('store')}/{req.get('key')}"
+                         + (f" -> {result['error']}" if "error" in result else ""))
+            if req.get("op") in ("set", "increment", "remove"):
+                self.last_save = time.time()
             try:
                 saves.flush()
             except OSError as e:
@@ -193,13 +204,18 @@ class CompanionAPI:
             q = parse_qs(url.query)
             return 200, {"ok": self.tunnel.name_allowed(q.get("token", [""])[0], q.get("name", [""])[0][:64])}
         if url.path == "/rsps/departed":
-            return 200, {"tokens": self.tunnel.take_departed()}
+            reply = {"tokens": self.tunnel.take_departed()}
+            if self.shutdown:
+                reply["shutdown"] = True    # remove everyone, so the game saves their progress
+            return 200, reply
         if url.path == "/rsps/log" and method == "POST":
             try:
                 ev = json.loads(body or b"{}")
             except ValueError:
                 ev = {}
-            if ev.get("event") == "plugin_ready":
+            if ev.get("event") == "shutdown":
+                self.shutdown_ack = time.time()
+            elif ev.get("event") == "plugin_ready":
                 self.plugin_seen = True
                 self.log("RSPS plugin active in the Studio server"
                          + (" (companion chat/names injected)" if ev.get("companion") else ""))

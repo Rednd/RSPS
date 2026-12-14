@@ -289,6 +289,8 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
     finally:
         for t in tasks:
             t.cancel()
+        if api_server and tunnel.saves is not None and (proc is None or proc.alive()):
+            await save_before_stop(api_server, tunnel, log)
         if api_server:
             api_server.close()
         tunnel.close()
@@ -329,6 +331,37 @@ def _player_data_setup(opts: HostOptions, cfg: dict, tunnel: HostTunnel, log):
             log("player data: this place doesn't use DataStores")
         return new
     return transform
+
+
+SAVE_QUIET = 3.0       # stopping: the game is done saving once it's been quiet this long
+SAVE_LIMIT = 20.0      # ... but don't wait longer than this
+SAVE_NO_PLUGIN = 5.0   # ... or this, if the plugin doesn't answer
+
+
+async def save_before_stop(api_server, tunnel: HostTunnel, log):
+    """Before closing Studio: have the plugin remove every player, so the game's own leave-saves
+    run (closing Studio outright would lose progress since its last save), and wait until the
+    saves stop coming in."""
+    players = sum(1 for s in tunnel.sessions.values() if s.authed)
+    if not players or not api_server.plugin_seen:
+        return
+    log(f"saving player data: letting the game save {players} player{'s' if players != 1 else ''} before stopping...")
+    api_server.shutdown = True
+    start = time.time()
+    while True:
+        await asyncio.sleep(0.25)
+        now = time.time()
+        ack = api_server.shutdown_ack
+        if ack and now - max(ack, api_server.last_save) >= SAVE_QUIET:
+            log(f"player data saved ({now - start:.0f}s)")
+            break
+        if not ack and now - start >= SAVE_NO_PLUGIN:
+            log("player data: the Studio plugin didn't answer; stopping without the final saves")
+            break
+        if now - start >= SAVE_LIMIT:
+            log(f"player data: the game was still saving after {SAVE_LIMIT:.0f}s; stopping anyway")
+            break
+    _flush_saves(tunnel, log, force=True)
 
 
 def _flush_saves(tunnel: HostTunnel, log, force=False):

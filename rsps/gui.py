@@ -669,7 +669,7 @@ class App:
                 pending.append(job)
         for job in pending:
             try:
-                job.result(timeout=8)
+                job.result(timeout=35)    # hosting may wait up to 20s for the game's final saves
             except Exception:
                 pass
         self.root.destroy()

@@ -274,6 +274,8 @@ if hello.saves == true then
 	inject("ModuleScript", "RSPSDataStore", script.DataStoreSource.Value, ServerStorage)
 end
 
+local shuttingDown = false
+
 -- A client that leaves with the launcher's Leave button is killed, so it never
 -- tells this server it left, and its character would linger until the connection
 -- times out. The host reports ended tunnel sessions; remove those players now.
@@ -281,6 +283,16 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 		local data = request("GET", "/departed")
+		if type(data) == "table" and data.shutdown == true and not shuttingDown then
+			-- the host is stopping: remove everyone the normal way, so the game's own
+			-- "player left" code saves their progress before the server closes
+			shuttingDown = true
+			local players = Players:GetPlayers()
+			for _, p in players do
+				p:Kick("The host stopped the server.")
+			end
+			request("POST", "/log", { event = "shutdown", players = #players })
+		end
 		if type(data) == "table" and type(data.tokens) == "table" and #data.tokens > 0 then
 			local gone = {}
 			for _, t in data.tokens do
