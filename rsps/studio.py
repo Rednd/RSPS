@@ -248,8 +248,9 @@ def roblox_data_dirs() -> list[Path]:
 SERVER_PLACE_FILE = "server.rbxl"
 
 
-def stage_server_place(place: str) -> list[Path]:
+def stage_server_place(place: str, transform=None) -> list[Path]:
     """Copy `place` to where a Studio server actually loads its place from.
+    `transform(bytes) -> bytes` edits the copy (player data: see rsps/place.py).
 
     `-task StartServer` ignores the place given on its command line and always
     opens server.rbxl in Studio's Roblox folder, the scratch copy that Studio's
@@ -259,10 +260,14 @@ def stage_server_place(place: str) -> list[Path]:
     src = Path(place).expanduser().resolve()
     if not src.is_file():
         raise FileNotFoundError(f"place file not found: {src}")
+    data = transform(src.read_bytes()) if transform else None
     written = []
     for d in roblox_data_dirs():
         dst = d / SERVER_PLACE_FILE
-        shutil.copyfile(src, dst)
+        if data is None:
+            shutil.copyfile(src, dst)
+        else:
+            dst.write_bytes(data)
         written.append(dst)
     return written
 

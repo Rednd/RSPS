@@ -125,8 +125,14 @@ end)
 ]==], StarterPlayer:WaitForChild("StarterPlayerScripts"))
 end
 
+-- set up by the player data section below, when the host keeps player data
+local onClaimed: ((Player, { [string]: any }?) -> ())? = nil
+
 local function claimName(p: Player)
 	local data = request("GET", "/claim?player=" .. HttpService:UrlEncode(p.Name))
+	if onClaimed then
+		onClaimed(p, if type(data) == "table" then data else nil)
+	end
 	if type(data) ~= "table" then
 		return
 	end
@@ -136,6 +142,136 @@ local function claimName(p: Player)
 	if type(data.name) == "string" and data.name ~= "" then
 		p:SetAttribute("RSPSName", data.name)
 	end
+end
+
+-- Player data: the place's DataStoreService uses were pointed at RSPSDataStore (a stand-in,
+-- see datastore.luau) when the host loaded it. Its requests come here, and go on to the host.
+-- Studio gives test players per-seat UserIds (-1, -2, ...) and names (Player1, ...), so in
+-- keys those are swapped for the number each player's saves are filed under, which comes
+-- from their launcher and stays the same every visit.
+if hello.saves == true then
+	local ServerStorage = game:GetService("ServerStorage")
+	local saveIds: { [number]: string } = {} -- UserId -> save number
+	local nameIds: { [string]: string } = {} -- Player.Name -> save number
+
+	local function useId(p: Player, id: string)
+		saveIds[p.UserId] = id
+		nameIds[p.Name] = id
+	end
+
+	onClaimed = function(p: Player, data: { [string]: any }?)
+		if data and type(data.save) == "string" then
+			useId(p, data.save)
+			return
+		end
+		task.spawn(function()
+			-- their launcher may not have said who they are yet: ask for a few seconds
+			local token = data and data.token
+			for _ = 1, 32 do
+				if type(token) ~= "string" then
+					break
+				end
+				task.wait(0.25)
+				local r = request("GET", "/player_id?token=" .. HttpService:UrlEncode(token))
+				if type(r) == "table" and type(r.save) == "string" then
+					useId(p, r.save)
+					return
+				end
+			end
+			-- no lasting id (an older launcher): saves for this visit only
+			local guest = data and data.guest
+			useId(p, if type(guest) == "string" then guest else string.format("%d", 9e15 + math.random(0, 1e9)))
+		end)
+	end
+
+	-- a key that names a player in the server waits (briefly) until we know their save number
+	local function waitForIds(key: string)
+		local deadline = os.clock() + 15
+		while os.clock() < deadline do
+			local missing = false
+			for num in key:gmatch("%-%d+") do
+				local uid = tonumber(num)
+				if uid and not saveIds[uid] and Players:GetPlayerByUserId(uid) then
+					missing = true
+				end
+			end
+			for name in key:gmatch("%f[%w]Player%d+%f[%W]") do
+				if not nameIds[name] and Players:FindFirstChild(name) then
+					missing = true
+				end
+			end
+			if not missing then
+				return
+			end
+			task.wait(0.1)
+		end
+	end
+
+	local function toSaveKey(key: string): string
+		waitForIds(key)
+		key = key:gsub("%-%d+", function(num)
+			return saveIds[tonumber(num) :: number]
+		end)
+		key = key:gsub("%f[%w]Player%d+%f[%W]", function(name)
+			return nameIds[name]
+		end)
+		return key
+	end
+
+	-- keys coming back (leaderboards, key lists): players in the server get their UserId back
+	local function fromSaveKey(key: string): string
+		for _, p in Players:GetPlayers() do
+			local id = saveIds[p.UserId]
+			if id then
+				key = key:gsub(id, tostring(p.UserId))
+			end
+		end
+		return key
+	end
+
+	local bridge = Instance.new("BindableFunction")
+	bridge.Name = "RSPSDataStoreBridge"
+	bridge.OnInvoke = function(req: any)
+		if type(req) ~= "table" then
+			return { error = "bad request" }
+		end
+		if type(req.key) == "string" then
+			req.key = toSaveKey(req.key)
+		end
+		if type(req.prefix) == "string" and req.prefix ~= "" then
+			req.prefix = toSaveKey(req.prefix)
+		end
+		local okJson = pcall(function()
+			return HttpService:JSONEncode(req)
+		end)
+		if not okJson then
+			return { error = "that value can't be saved (only tables, strings, numbers and booleans can)" }
+		end
+		local data = nil
+		for attempt = 1, 3 do
+			data = request("POST", "/datastore", req)
+			if data ~= nil then
+				break
+			end
+			task.wait(0.5 * attempt)
+		end
+		if type(data) ~= "table" then
+			return { error = "the host didn't answer" }
+		end
+		if type(data.items) == "table" then
+			for _, item in data.items do
+				item.key = fromSaveKey(tostring(item.key))
+			end
+		end
+		if type(data.keys) == "table" then
+			for i, k in data.keys do
+				data.keys[i] = fromSaveKey(tostring(k))
+			end
+		end
+		return data
+	end
+	bridge.Parent = ServerStorage
+	inject("ModuleScript", "RSPSDataStore", script.DataStoreSource.Value, ServerStorage)
 end
 
 -- A client that leaves with the launcher's Leave button is killed, so it never

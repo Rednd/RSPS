@@ -60,7 +60,7 @@ def cmd_host(a, cfg):
         use_master=not a.no_master, master_url=a.master or cfg["master_url"], use_lan=not a.no_lan,
         allow_p2p=not a.no_p2p, allow_relay=not a.no_relay, port_forwarded=a.port_forwarded,
         advertise_ip=a.advertise_ip or "", motd=a.motd or "", companion=not a.no_companion,
-        studio_output=a.studio_output)
+        studio_output=a.studio_output, save_data=not a.no_save_data)
     try:
         _run(lambda stop: run_host(opts, cfg, _log, stop))
     except (studio.StudioNotFound, FileNotFoundError, OSError, RuntimeError) as e:
@@ -220,6 +220,8 @@ def build_parser():
     h.add_argument("--no-studio", action="store_true", help="don't launch Studio; tunnel to one already running")
     h.add_argument("--no-companion", action="store_true",
                    help="don't use the RSPS Studio plugin (chat relay + player names)")
+    h.add_argument("--no-save-data", action="store_true",
+                   help="don't keep players' DataStore saves (player data needs the RSPS Studio plugin)")
     h.add_argument("--studio-output", action="store_true",
                    help="show the Studio server's and players' Output (prints, errors) in this log")
     h.set_defaults(fn=cmd_host)

@@ -115,6 +115,19 @@ Studio's local servers don't deliver chat (messages reach the server but never a
 - Chat bypasses Roblox's text filter. That's fine among friends, but never publish a game containing the companion scripts.
 - The companion replaces `TextChatService.OnIncomingMessage` and blocks default delivery on `RBXGeneral`, so a game with its own chat callbacks may behave differently.
 
+### Player data (DataStores)
+
+Hosted places save players' progress. Games that use DataStores (coins, levels, inventories, leaderboards) work as usual, and players get their data back on their next visit. The saves are kept on the host's PC.
+
+- **How:** a place loaded from a file can't use Roblox's DataStores (Studio says "You must publish this place to the web"). So when hosting, RSPS points the place's server scripts at its own stand-in. It only changes the copy Studio opens, never your place file. The host log says how many scripts use DataStores and where the saves are: the RSPS config folder, under `playerdata/<place name>.json`, one file per place.
+- **Whose data is whose:** Studio numbers test players by seat (`Player1` is UserId -1, and so on), so whoever got a seat would get its data. Instead, each launcher makes a secret key once (`player_key` in its config) and gives each host an id made from it. Keys that contain a player's UserId or `PlayerN` name are swapped for that id, so your saves follow you, not your seat. Someone joining under your name can't load them.
+- **Each host has its own saves:** the same game hosted by two people has two separate sets of saves.
+- **Back up your key:** if your config (and with it `player_key`) is lost, you start fresh on every host. Players on a launcher without player data get saves that last for that visit only.
+- **Supported:** `GetDataStore`, `GetGlobalDataStore` and `GetOrderedDataStore`, with `GetAsync`, `SetAsync`, `UpdateAsync`, `IncrementAsync`, `RemoveAsync`, `ListKeysAsync` and `GetSortedAsync`. Version history and `ListDataStoresAsync` aren't supported. A script that reaches DataStoreService some other way than `game:GetService("DataStoreService")` (or `FindService`, or `game.DataStoreService`) keeps getting Roblox's error.
+- **Leaderboards:** they work, but some games skip players whose UserId isn't positive, and Studio test players' UserIds always are negative.
+- **Binary places** (`.rbxl`) saved by recent Studio versions are zstd-compressed, which needs Python 3.14 or newer on the host (or `pip install zstandard`); `.rbxlx` places work everywhere.
+- **Turning it off:** untick **Save player data** on the Host tab, or host with `--no-save-data`. It also needs the companion plugin (**Chat + player names**).
+
 ### What joiners can see and save
 
 Players join with a full copy of Roblox Studio, not the Roblox player app. Their window keeps Studio's interface (Explorer, Properties, the File menu), and RSPS can't hide it or block saving: Studio has no setting for either, and plugins can't disable built-in panels or menus. Even on real Roblox servers, players can save whatever reaches their computer.
@@ -337,11 +350,11 @@ The UDP protocol is described at the top of `rsps/protocol.py`.
 python -m unittest discover -s tests -v
 ```
 
-They run a master, a host and players over loopback, with a UDP echo server standing in for Studio, and cover the tunnel, P2P, relay, passwords, the plugin's API, the master's address handling, moderation and bans.
+They run a master, a host and players over loopback, with a UDP echo server standing in for Studio, and cover the tunnel, P2P, relay, passwords, the plugin's API, the master's address handling, moderation, bans and player data (place rewriting, the save store, player ids).
 
 ### Limitations
 
-- Studio's local server is a development tool, so expect play-test behaviour rather than a production Roblox server: no DataStores without API access, no MarketplaceService, and so on.
+- Studio's local server is a development tool, so expect play-test behaviour rather than a production Roblox server: no MarketplaceService, badges or cross-server messaging, and so on. (DataStores are covered by RSPS's own player data.)
 - The tunnel and master are IPv4 only.
 - Relay and P2P add about 9 bytes to each packet. RakNet's MTU discovery handles this.
 

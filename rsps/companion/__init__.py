@@ -28,6 +28,13 @@ LEGACY_PLUGIN_FILES = ("RSPCompanion.rbxmx",)  # from before the rename to RSPS
 COMPANION_PORT = 53643
 
 
+def save_number(hex_id: str) -> str:
+    """A 16-digit decimal for an id, to put in DataStore keys in place of a Studio test
+    player's UserId: short (keys are limited to 50 characters), and still a number for games
+    that tonumber() their keys. 52 bits, so Luau numbers hold it exactly."""
+    return str(int(hex_id[:13], 16) + 10 ** 15)
+
+
 def _src(name: str) -> str:
     return (HERE / name).read_text("utf-8")
 
@@ -48,7 +55,8 @@ def _string_value(name: str, value: str, ref: str) -> str:
 def build_plugin(port: int = COMPANION_PORT) -> str:
     plugin_src = _src("plugin.luau").replace("{{PORT}}", str(int(port)))
     children = (_string_value("ServerSource", _src("server.luau"), "RBX1")
-                + _string_value("ClientSource", _src("client.luau"), "RBX2"))
+                + _string_value("ClientSource", _src("client.luau"), "RBX2")
+                + _string_value("DataStoreSource", _src("datastore.luau"), "RBX3"))
     return ('<roblox version="4">' + _script_item("Script", "RSPSCompanionPlugin", plugin_src, "RBX0", children)
             + "</roblox>\n")
 
@@ -125,8 +133,9 @@ class CompanionAPI:
             length = 0
             for line in lines[1:]:
                 if line.lower().startswith("content-length:"):
-                    length = min(int(line.split(":", 1)[1]), 8192)
-            body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
+                    # player data values can be up to 4 MB (Roblox's limit); this is 127.0.0.1 only
+                    length = min(int(line.split(":", 1)[1]), 6 * 1024 * 1024)
+            body = await asyncio.wait_for(reader.readexactly(length), 15) if length else b""
             code, obj = self._route(method, target, body)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, IndexError):
             code, obj = 400, {"error": "bad request"}
@@ -138,16 +147,44 @@ class CompanionAPI:
         finally:
             writer.close()
 
+    def _save_ids(self, token):
+        """The number a player's saves are filed under in DataStore keys: from their player id
+        ("save"), or for players whose launcher has none, from this visit ("guest")."""
+        if not token:
+            return {"save": None, "guest": None}
+        pid = self.tunnel.player_id(token)
+        return {"save": save_number(pid) if pid else None, "guest": save_number(str(token))}
+
     def _route(self, method, target, body):
         url = urlparse(target)
         if url.path == "/rsps/hello":
             return 200, {"rsps": 1, "studio_port": self.studio_port, "companion": self.companion,
-                         "debug": self.debug}
+                         "debug": self.debug, "saves": getattr(self.tunnel, "saves", None) is not None}
         if url.path == "/rsps/claim":
             player = parse_qs(url.query).get("player", ["?"])[0][:32]
             name, token = self.tunnel.claim() or (None, None)
             self.log(f"{player} is {name}" if name else f"{player} joined without an RSPS name (use /nick)")
-            return 200, {"name": name, "token": token}
+            # player data: who this is across visits (None until their launcher says, or never
+            # for launchers without player data; then "guest", for this visit only)
+            return 200, {"name": name, "token": token, **self._save_ids(token)}
+        if url.path == "/rsps/player_id":
+            return 200, self._save_ids(parse_qs(url.query).get("token", [""])[0][:64])
+        if url.path == "/rsps/datastore" and method == "POST":
+            saves = getattr(self.tunnel, "saves", None)
+            if saves is None:
+                return 200, {"error": "player data is off on this server"}
+            try:
+                req = json.loads(body or b"{}")
+            except ValueError:
+                req = None
+            if not isinstance(req, dict):
+                return 400, {"error": "bad request"}
+            result = saves.handle(req)
+            try:
+                saves.flush()
+            except OSError as e:
+                self.log(f"player data: couldn't save ({e})")
+            return 200, result
         if url.path == "/rsps/colors":
             # custom name colors from the master's admins, by name as moderation compares names
             return 200, {"colors": [[P.name_key(c.get("name", "")), c.get("color", "")]

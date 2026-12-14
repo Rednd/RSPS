@@ -513,7 +513,7 @@ class App:
         opts.grid(row=6, column=0, columnspan=2, sticky="we", pady=8)
         self.hv = {k: tk.BooleanVar(value=v) for k, v in
                    (("master", True), ("lan", True), ("p2p", True), ("relay", True), ("forwarded", False),
-                    ("no_studio", False), ("companion", True))}
+                    ("no_studio", False), ("companion", True), ("saves", True))}
         for i, (k, text) in enumerate((
                 ("master", "Advertise on master server"),
                 ("lan", "Broadcast on LAN"),
@@ -521,7 +521,8 @@ class App:
                 ("relay", "Allow relay through master (fallback)"),
                 ("forwarded", "I port-forwarded the UDP tunnel port"),
                 ("no_studio", "Don't launch Studio (a Studio server is already running)"),
-                ("companion", "Chat + player names (installs the RSPS Studio plugin)"))):
+                ("companion", "Chat + player names (installs the RSPS Studio plugin)"),
+                ("saves", "Save player data (DataStores) on this PC"))):
             ttk.Checkbutton(opts, text=text, variable=self.hv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=4)
 
         self._restore_host(self.cfg.get("host_last") or {})
@@ -589,7 +590,8 @@ class App:
             studio_port=self.cfg["studio_port"], tunnel_port=self.cfg["tunnel_port"],
             use_master=self.hv["master"].get(), master_url=self.cfg["master_url"], use_lan=self.hv["lan"].get(),
             allow_p2p=self.hv["p2p"].get(), allow_relay=self.hv["relay"].get(),
-            port_forwarded=self.hv["forwarded"].get(), companion=self.hv["companion"].get())
+            port_forwarded=self.hv["forwarded"].get(), companion=self.hv["companion"].get(),
+            save_data=self.hv["saves"].get())
         self.host_stop = self.runner.event()
         self.host_job = self.runner.submit(run_host(opts, self.cfg, self.log, self.host_stop))
         self.host_job.add_done_callback(lambda f: self._job_done(f, "host"))

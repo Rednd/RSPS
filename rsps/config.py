@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -52,6 +53,12 @@ DEFAULTS = {
     "companion_port": 53643,   # TCP, 127.0.0.1 only: host API for the RSPS Studio plugin
     # the GUI's Host tab as last used to start hosting (place, name, password, checkboxes, ...)
     "host_last": {},
+    # player data (DataStores): this install's secret, made once. Hosts never see it; each
+    # host gets an id derived from it, so your saves follow you but can't be claimed by
+    # someone using your name. Losing it means starting fresh on every host.
+    "player_key": "",
+    # host: this install's save id, made once; part of how players' ids are derived
+    "save_id": "",
 }
 
 
@@ -94,6 +101,15 @@ def load() -> dict:
             print(f"warning: ignoring unreadable config {path}: {e}", file=sys.stderr)
     if not cfg["player_name"]:
         cfg["player_name"] = DEFAULTS["player_name"]
+    # identities for player data: made on first use and kept
+    made = [k for k in ("player_key", "save_id") if not cfg.get(k)]
+    for k in made:
+        cfg[k] = secrets.token_hex(16)
+    if made:
+        try:
+            save(cfg)
+        except OSError:
+            pass
     return cfg
 
 
