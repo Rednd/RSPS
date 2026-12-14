@@ -276,6 +276,67 @@ class Store(unittest.TestCase):
 
 # --------------------------------------------------------------------------- player ids
 
+class Identity(unittest.TestCase):
+    """player_key and save_id live in identity.json, apart from config.json."""
+
+    def setUp(self):
+        import contextlib, io
+        from rsps import config as C
+        self.C = C
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_env = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = self.tmp.name
+        self.dir = Path(self.tmp.name) / "rsps"
+        self.dir.mkdir()
+        self.quiet = contextlib.redirect_stderr(io.StringIO())
+        self.quiet.__enter__()
+
+    def tearDown(self):
+        self.quiet.__exit__(None, None, None)
+        if self.old_env is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self.old_env
+        self.tmp.cleanup()
+
+    def file(self, name):
+        return json.loads((self.dir / name).read_text())
+
+    def test_fresh_install(self):
+        cfg = self.C.load()
+        self.assertEqual((len(cfg["player_key"]), len(cfg["save_id"])), (32, 32))
+        self.assertEqual(self.file("identity.json")["player_key"], cfg["player_key"])
+        self.assertIn("Keep this file", self.file("identity.json")["_note"])
+        self.assertEqual(self.C.load()["player_key"], cfg["player_key"])      # the same next time
+
+    def test_settings_never_hold_it(self):
+        cfg = self.C.load()
+        self.C.save(cfg)
+        self.assertFalse(set(self.C.IDENTITY_KEYS) & set(self.file("config.json")))
+        (self.dir / "config.json").unlink()                                  # settings reset
+        self.assertEqual(self.C.load()["player_key"], cfg["player_key"])     # saves still yours
+
+    def test_moved_from_an_older_config(self):
+        (self.dir / "config.json").write_text(json.dumps({"player_name": "Rednd", "player_key": "K", "save_id": "S"}))
+        cfg = self.C.load()
+        self.assertEqual((cfg["player_key"], cfg["save_id"], cfg["player_name"]), ("K", "S", "Rednd"))
+        self.assertEqual((self.file("identity.json")["player_key"], self.file("identity.json")["save_id"]), ("K", "S"))
+        self.assertFalse(set(self.C.IDENTITY_KEYS) & set(self.file("config.json")))
+        self.assertEqual(self.file("config.json")["player_name"], "Rednd")
+
+    def test_damaged_file_is_never_overwritten(self):
+        (self.dir / "identity.json").write_text("{broken")
+        (self.dir / "config.json").write_text(json.dumps({"player_key": "K", "save_id": "S"}))
+        cfg = self.C.load()
+        self.assertEqual(cfg["player_key"], "K")                  # the old copy still works this session
+        self.assertEqual((self.dir / "identity.json").read_text(), "{broken")
+        self.assertEqual(self.file("config.json")["player_key"], "K")   # and isn't removed from config.json
+        (self.dir / "config.json").unlink()
+        temp = self.C.load()["player_key"]                        # nothing to fall back on: temporary only
+        self.assertNotEqual(temp, "K")
+        self.assertEqual((self.dir / "identity.json").read_text(), "{broken")
+
+
 class Ids(unittest.TestCase):
     def test_player_id(self):
         a = P.player_id("key1", "hostA")

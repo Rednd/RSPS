@@ -316,7 +316,7 @@ def _player_data_setup(opts: HostOptions, cfg: dict, tunnel: HostTunnel, log):
         log(f"player data off: {e}")
         return None
     tunnel.saves = saves
-    tunnel.save_id = cfg["save_id"]
+    tunnel.save_id = cfg.get("save_id") or C.load_identity()["save_id"]
 
     def transform(data: bytes) -> bytes:
         try:
