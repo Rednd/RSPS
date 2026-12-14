@@ -186,6 +186,32 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.host.toggle_mute("00" * 8))
         self.assertIsNone(self.host.set_voice_settings(carol.session.hex(), {"sens": 3}))
 
+    async def test_mute_someone_for_yourself(self):
+        alice = await self.client("Alice", BASE + 9)
+        bob = await self.client("Bob", BASE + 10)
+        carol = await self.client("Carol", BASE + 11)
+        dave = await self.client("Dave", BASE + 12, voice=False)
+        pkt = V.encode_frame(1, array.array("h", [1000] * V.FRAME), [0, 0])
+        a, b = alice.session.hex(), bob.session.hex()
+        # Bob clicks Alice's icon: he stops hearing her, Carol still does
+        self.assertIs(self.host.block_voice(b, a, True), True)
+        alice.send_voice(pkt)
+        self.assertIsNotNone(await self.expect(carol))
+        self.assertIsNone(await self.expect(bob, 0.3))
+        # only that way round: Alice still hears Bob
+        bob.send_voice(pkt)
+        self.assertEqual((await self.expect(alice))[2], "Bob")
+        # clicking again unmutes her
+        self.assertIs(self.host.block_voice(b, a, False), False)
+        alice.send_voice(pkt)
+        self.assertEqual((await self.expect(bob))[2], "Alice")
+        # not yourself, not players without voice chat, not unknown players
+        self.assertIsNone(self.host.block_voice(b, b, True))
+        self.assertIsNone(self.host.block_voice(b, dave.session.hex(), True))
+        self.assertIsNone(self.host.block_voice(b, "00" * 8, True))
+        self.host.voice = False
+        self.assertIsNone(self.host.block_voice(b, a, True))
+
     async def test_host_voice_off(self):
         self.host.voice = False
         alice = await self.client("Alice", BASE + 5)

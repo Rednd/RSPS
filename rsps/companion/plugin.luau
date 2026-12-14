@@ -340,6 +340,51 @@ if hello.voice == true then
 			lastToggle[p] = nil
 		end)
 	end
+	-- clicking another player's head icon mutes them just for you (the host stops sending
+	-- you their voice), or unmutes them. Who you've muted is kept on you as RSPSVoiceBlocked:
+	-- their UserIds, like ",-2,-3,", so your icons can show it.
+	if not ReplicatedStorage:FindFirstChild("RSPSVoiceBlock") then
+		local block = Instance.new("RemoteEvent")
+		block.Name = "RSPSVoiceBlock"
+		block.Parent = ReplicatedStorage
+		local lastBlock: { [Player]: number } = {}
+		local function setBlocked(p: Player, target: Player, on: boolean)
+			local list = p:GetAttribute("RSPSVoiceBlocked")
+			list = if type(list) == "string" then list else ","
+			local id = "," .. target.UserId .. ","
+			list = list:gsub(id:gsub("%-", "%%-"), ",")
+			if on then
+				list ..= target.UserId .. ","
+			end
+			p:SetAttribute("RSPSVoiceBlocked", if list == "," then nil else list)
+		end
+		block.OnServerEvent:Connect(function(p, target, on)
+			local now = os.clock()
+			if lastBlock[p] and now - lastBlock[p] < 0.25 then
+				return
+			end
+			lastBlock[p] = now
+			if typeof(target) ~= "Instance" or not target:IsA("Player") or target == p or target.Parent ~= Players
+				or type(on) ~= "boolean" then
+				return
+			end
+			local token, other = p:GetAttribute("RSPSToken"), target:GetAttribute("RSPSToken")
+			if type(token) ~= "string" or type(other) ~= "string" then
+				return
+			end
+			local data = request("POST", "/voice_block", { token = token, target = other, blocked = on })
+			if type(data) == "table" and type(data.blocked) == "boolean" and p.Parent == Players then
+				setBlocked(p, target, data.blocked)
+			end
+		end)
+		Players.PlayerRemoving:Connect(function(gone)
+			lastBlock[gone] = nil
+			-- whoever joins next in that seat gets the same UserId, but isn't muted
+			for _, p in Players:GetPlayers() do
+				setBlocked(p, gone, false)
+			end
+		end)
+	end
 	-- the voice panel's mic sensitivity (1-10), voice volume and mic volume (percent): passed
 	-- to the player's launcher, which applies and remembers them
 	if not ReplicatedStorage:FindFirstChild("RSPSVoiceSettings") then

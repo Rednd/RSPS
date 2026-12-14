@@ -55,6 +55,7 @@ class HostSession:
         self.mic_level = 0         # how loud the audio they're sending is, 0-100, for their mic icon
         self.mute_request = None   # (wanted state, give up at) while asking the launcher to (un)mute
         self.voice_settings = None # {"sens": 1-10, "vol": %, "gain": %} the launcher reports
+        self.voice_blocked = set() # sessions this player muted for themselves (from the game)
         self.settings_request = None   # ({"sens"/"vol": wanted}, give up at), from the in-game panel
         self.admin = False         # joined with the master's admin ticket
         self.lan = False           # joined straight from the host's own network (no password)
@@ -382,6 +383,20 @@ class HostTunnel(asyncio.DatagramProtocol):
         self._push_mute(s, time.time())
         return not current
 
+    def block_voice(self, token: str, target: str, blocked: bool):
+        """One player mutes (or unmutes) another just for themselves, from the game: the host
+        stops forwarding that player's voice to them. Returns the new state, or None if
+        either isn't in voice chat. Lasts while both stay connected."""
+        s = next((x for x in self.sessions.values() if x.session.hex() == token), None)
+        t = next((x for x in self.sessions.values() if x.session.hex() == target), None)
+        if not self.voice or not s or not t or s is t or not (s.authed and s.voice and t.authed and t.voice):
+            return None
+        if blocked:
+            s.voice_blocked.add(t.session)
+        else:
+            s.voice_blocked.discard(t.session)
+        return bool(blocked)
+
     def _push_mute(self, s: HostSession, now: float):
         # UDP can drop it, so repeat until the launcher reports the new state
         wanted, until = s.mute_request
@@ -403,6 +418,8 @@ class HostTunnel(asyncio.DatagramProtocol):
             return
         for dst in self.sessions.values():
             if dst is src or not dst.authed or not dst.voice or not dst.reply_addr:
+                continue
+            if src.session in dst.voice_blocked:
                 continue
             gain = V.proximity_gain(self._distance(src, dst), self.voice_near, self.voice_range)
             if gain <= 0:

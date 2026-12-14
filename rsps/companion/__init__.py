@@ -230,6 +230,16 @@ class CompanionAPI:
                 ev = {}
             muted = self.tunnel.toggle_mute(str(ev.get("token", ""))[:64])
             return 200, {"muted": muted}
+        if url.path == "/rsps/voice_block" and method == "POST":
+            # clicking a player's head icon: {token, target, blocked}; mutes them for this player only
+            try:
+                ev = json.loads(body or b"{}")
+            except ValueError:
+                ev = {}
+            if not isinstance(ev, dict) or not isinstance(ev.get("blocked"), bool):
+                return 400, {"error": "bad request"}
+            return 200, {"blocked": self.tunnel.block_voice(str(ev.get("token", ""))[:64],
+                                                            str(ev.get("target", ""))[:64], ev["blocked"])}
         if url.path == "/rsps/voice_settings" and method == "POST":
             # the in-game voice panel: {token, sens?, vol?, gain?}
             try:

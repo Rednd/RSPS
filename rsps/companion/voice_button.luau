@@ -21,6 +21,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local localPlayer = Players.LocalPlayer
 local toggle = ReplicatedStorage:WaitForChild("RSPSVoiceMute") :: RemoteEvent
 local changeSetting = ReplicatedStorage:WaitForChild("RSPSVoiceSettings", 10) :: RemoteEvent?
+local blockVoice = ReplicatedStorage:WaitForChild("RSPSVoiceBlock", 10) :: RemoteEvent?
 
 -- Roblox's own voice chat mic icons, shipped with Studio (no upload needed): a muted
 -- mic, and a mic whose green fill shows the level, in steps of 20
@@ -295,6 +296,25 @@ place()
 -- and hides once they've gone quiet. Muting while talking shows the muted mic briefly
 -- before it hides; muting while already hidden shows nothing. Players beyond the host's
 -- voice range (the Range attribute on RSPSVoiceMute) can't be heard, so theirs is hidden.
+--
+-- Clicking a player's icon mutes them just for you (and clicking again unmutes): the host
+-- stops sending you their voice. While they're muted for you, their icon still comes up
+-- when they talk, as a muted mic on red, so you can find it to unmute them.
+
+local BLOCKED_BG = Color3.fromRGB(190, 40, 40)
+local NORMAL_BG = Color3.fromRGB(18, 18, 21)
+
+-- is `p` muted for this player? (RSPSVoiceBlocked on us: ",<UserId>,<UserId>,")
+local function isBlocked(p: Player): boolean
+	local list = localPlayer:GetAttribute("RSPSVoiceBlocked")
+	return type(list) == "string" and list:find("," .. p.UserId .. ",", 1, true) ~= nil
+end
+
+local function notify(text: string)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Voice chat", Text = text, Duration = 4 })
+	end)
+end
 
 local QUIET_HOLD = 0.25 -- seconds the icon stays after their level drops to 0
 local MUTE_SHOW = 1.5 -- seconds the muted mic shows after muting mid-speech
@@ -317,12 +337,26 @@ local function headIcon(p: Player): BillboardGui
 	b.StudsOffsetWorldSpace = Vector3.new(0, 2.6, 0)
 	b.LightInfluence = 0
 	b.MaxDistance = 150
-	local bg = Instance.new("Frame")
+	b.Active = true -- clickable: mute them for yourself
+	local bg = Instance.new("TextButton")
+	bg.Name = "Back"
+	bg.Text = ""
+	bg.AutoButtonColor = false
 	bg.Size = UDim2.fromScale(1, 1)
-	bg.BackgroundColor3 = Color3.fromRGB(18, 18, 21)
+	bg.BackgroundColor3 = NORMAL_BG
 	bg.BackgroundTransparency = 0.25
 	bg.BorderSizePixel = 0
 	bg.Parent = b
+	bg.Activated:Connect(function()
+		if not blockVoice or p.Parent ~= Players then
+			return
+		end
+		local mute = not isBlocked(p)
+		blockVoice:FireServer(p, mute)
+		notify(if mute
+			then ("Muted %s for you. Click their icon again to unmute."):format(p.DisplayName)
+			else ("Unmuted %s."):format(p.DisplayName))
+	end)
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(1, 0)
 	c.Parent = bg
@@ -383,6 +417,7 @@ task.spawn(function()
 			local now = os.clock()
 			local level = p:GetAttribute("RSPSMic")
 			level = if type(level) == "number" then level else 0
+			local blocked = isBlocked(p)
 			local show, want = false, ICON_MUTED
 			if state == "live" then
 				mutedUntil[p] = nil
@@ -390,7 +425,7 @@ task.spawn(function()
 					lastHeard[p] = now
 				end
 				show = lastHeard[p] ~= nil and now - lastHeard[p] < QUIET_HOLD
-				want = liveIcon(level)
+				want = if blocked then ICON_MUTED else liveIcon(level)
 				-- out of voice range: you can't hear them, so no icon
 				local range = toggle:GetAttribute("Range")
 				local distance = character and distanceTo(character)
@@ -408,6 +443,11 @@ task.spawn(function()
 			local img = b:FindFirstChild("Icon", true) :: ImageLabel
 			if img.Image ~= want then
 				img.Image = want
+			end
+			local back = b:FindFirstChild("Back") :: TextButton
+			local color = if blocked then BLOCKED_BG else NORMAL_BG
+			if back.BackgroundColor3 ~= color then
+				back.BackgroundColor3 = color
 			end
 			if b.Enabled ~= show then
 				b.Enabled = show

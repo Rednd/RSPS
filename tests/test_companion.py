@@ -98,6 +98,9 @@ class API(unittest.IsolatedAsyncioTestCase):
                          (200, {"settings": None}))
         # Alice isn't in voice chat, so the mic button does nothing
         self.assertEqual(await self.req("POST", "/rsps/mute", {"token": (b"a" * 8).hex()}), (200, {"muted": None}))
+        self.assertEqual(await self.req("POST", "/rsps/voice_block", {"token": (b"a" * 8).hex(), "target": "00" * 8,
+                                                                     "blocked": True}), (200, {"blocked": None}))
+        self.assertEqual((await self.req("POST", "/rsps/voice_block", {"token": "x", "blocked": "yes"}))[0], 400)
         await self.req("POST", "/rsps/log", {"name": "Alice", "text": "hello"})
         self.assertIn("chat <Alice> hello", self.logs)
         self.assertEqual((await self.req("GET", "/nope"))[0], 404)
