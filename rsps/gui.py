@@ -233,7 +233,7 @@ class App:
         self.people.pack(fill="both", expand=True, pady=4)
         self.people.bind("<<TreeviewSelect>>", self._admin_pick)
 
-        form = ttk.Frame(f)
+        form = ttk.Frame(bans)
         form.pack(fill="x", pady=4)
         ttk.Label(form, text="IP or range").pack(side="left")
         self.ban_ip = ttk.Entry(form, width=18)
