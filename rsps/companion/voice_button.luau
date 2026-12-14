@@ -298,9 +298,8 @@ place()
 -- voice range (the Range attribute on RSPSVoiceMute) can't be heard, so theirs is hidden.
 --
 -- Clicking a player's icon mutes them just for you (and clicking again unmutes): the host
--- stops sending you their voice. While they're muted for you, their icon stays up as a
--- muted mic on red, talking or not (still hidden out of voice range), so you can unmute
--- them any time.
+-- stops sending you their voice. While they're muted for you, their icon still comes up
+-- when they talk, as a muted mic on red, so you can find it to unmute them.
 
 local BLOCKED_BG = Color3.fromRGB(190, 40, 40)
 local NORMAL_BG = Color3.fromRGB(18, 18, 21)
@@ -426,7 +425,13 @@ task.spawn(function()
 					lastHeard[p] = now
 				end
 				show = lastHeard[p] ~= nil and now - lastHeard[p] < QUIET_HOLD
-				want = liveIcon(level)
+				want = if blocked then ICON_MUTED else liveIcon(level)
+				-- out of voice range: you can't hear them, so no icon
+				local range = toggle:GetAttribute("Range")
+				local distance = character and distanceTo(character)
+				if show and type(range) == "number" and distance and distance >= range then
+					show = false
+				end
 			else
 				-- just muted: show it briefly only if the icon was up (they were talking)
 				if mutedUntil[p] == nil then
@@ -434,16 +439,6 @@ task.spawn(function()
 				end
 				lastHeard[p] = nil
 				show = now < (mutedUntil[p] :: number)
-			end
-			if blocked then
-				-- muted for you: always up (talking or not), so you can click it to unmute
-				show, want = true, ICON_MUTED
-			end
-			-- out of voice range: you couldn't hear them anyway, so no icon
-			local range = toggle:GetAttribute("Range")
-			local distance = character and distanceTo(character)
-			if show and type(range) == "number" and distance and distance >= range then
-				show = false
 			end
 			local img = b:FindFirstChild("Icon", true) :: ImageLabel
 			if img.Image ~= want then
