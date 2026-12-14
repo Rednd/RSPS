@@ -542,7 +542,7 @@ class App:
         opts.grid(row=6, column=0, columnspan=2, sticky="we", pady=8)
         self.hv = {k: tk.BooleanVar(value=v) for k, v in
                    (("master", True), ("lan", True), ("p2p", True), ("relay", True), ("forwarded", False),
-                    ("no_studio", False), ("companion", True), ("voice", True))}
+                    ("no_studio", False), ("companion", True), ("voice", True), ("saves", True))}
         for i, (k, text) in enumerate((
                 ("master", "Advertise on master server"),
                 ("lan", "Broadcast on LAN"),
@@ -551,7 +551,8 @@ class App:
                 ("forwarded", "I port-forwarded the UDP tunnel port"),
                 ("no_studio", "Don't launch Studio (a Studio server is already running)"),
                 ("companion", "Chat + player names (installs the RSPS Studio plugin)"),
-                ("voice", "Proximity voice chat (experimental)"))):
+                ("voice", "Proximity voice chat (experimental)"),
+                ("saves", "Save player data (DataStores) on this PC"))):
             ttk.Checkbutton(opts, text=text, variable=self.hv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=4)
 
         self._restore_host(self.cfg.get("host_last") or {})
@@ -620,7 +621,8 @@ class App:
             use_master=self.hv["master"].get(), master_url=self.cfg["master_url"], use_lan=self.hv["lan"].get(),
             allow_p2p=self.hv["p2p"].get(), allow_relay=self.hv["relay"].get(),
             port_forwarded=self.hv["forwarded"].get(), companion=self.hv["companion"].get(),
-            voice=self.hv["voice"].get(), voice_range=float(self.cfg["voice_range"]))
+            voice=self.hv["voice"].get(), voice_range=float(self.cfg["voice_range"]),
+            save_data=self.hv["saves"].get())
         self.host_stop = self.runner.event()
         self.host_job = self.runner.submit(run_host(opts, self.cfg, self.log, self.host_stop))
         self.host_job.add_done_callback(lambda f: self._job_done(f, "host"))
@@ -748,7 +750,7 @@ class App:
                 pending.append(job)
         for job in pending:
             try:
-                job.result(timeout=8)
+                job.result(timeout=35)    # hosting may wait up to 20s for the game's final saves
             except Exception:
                 pass
         self.root.destroy()

@@ -28,7 +28,7 @@ class Build(unittest.TestCase):
     def test_plugin_xml(self):
         doc = xml.dom.minidom.parseString(companion.build_plugin(12345))
         items = doc.getElementsByTagName("Item")
-        self.assertEqual([i.getAttribute("class") for i in items], ["Script", "StringValue", "StringValue", "StringValue"])
+        self.assertEqual([i.getAttribute("class") for i in items], ["Script", "StringValue", "StringValue", "StringValue", "StringValue"])
         src = doc.getElementsByTagName("ProtectedString")[0].firstChild.data
         self.assertIn("http://127.0.0.1:12345/rsps", src)
         values = {v.parentNode.getElementsByTagName("string")[0].firstChild.data: v.firstChild.data
@@ -37,6 +37,7 @@ class Build(unittest.TestCase):
         self.assertIn("SendingMessage", values["ClientSource"])
         self.assertIn("RSPSVoiceMute", values["VoiceButtonSource"])
         self.assertIn("RSPSVoiceSettings", values["VoiceButtonSource"])
+        self.assertIn("RSPSDataStoreBridge", values["DataStoreSource"])
 
     def test_model_xml(self):
         doc = xml.dom.minidom.parseString(companion.build_model())
@@ -79,10 +80,12 @@ class API(unittest.IsolatedAsyncioTestCase):
     async def test_routes(self):
         self.assertEqual(await self.req("GET", "/rsps/hello"),
                          (200, {"rsps": 1, "studio_port": 53640, "companion": True, "debug": False, "voice": False,
-                                "voice_range": 80.0}))
+                                "voice_range": 80.0, "saves": False}))
         self.assertEqual(await self.req("GET", "/rsps/claim?player=Player1"),
-                         (200, {"name": "Alice", "token": (b"a" * 8).hex()}))
-        self.assertEqual(await self.req("GET", "/rsps/claim?player=Player2"), (200, {"name": None, "token": None}))
+                         (200, {"name": "Alice", "token": (b"a" * 8).hex(), "save": None,
+                                "guest": companion.save_number((b"a" * 8).hex())}))
+        self.assertEqual(await self.req("GET", "/rsps/claim?player=Player2"),
+                         (200, {"name": None, "token": None, "save": None, "guest": None}))
         self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": []}))
         self.tunnel._close_session(self.tunnel.sessions[b"a" * 8], "client disconnected")
         self.assertEqual(await self.req("GET", "/rsps/departed"), (200, {"tokens": [(b"a" * 8).hex()]}))

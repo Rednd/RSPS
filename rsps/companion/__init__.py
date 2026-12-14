@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape
@@ -27,6 +28,13 @@ HERE = Path(__file__).resolve().parent
 PLUGIN_FILE = "RSPSCompanion.rbxmx"
 LEGACY_PLUGIN_FILES = ("RSPCompanion.rbxmx",)  # from before the rename to RSPS
 COMPANION_PORT = 53643
+
+
+def save_number(hex_id: str) -> str:
+    """A 16-digit decimal for an id, to put in DataStore keys in place of a Studio test
+    player's UserId: short (keys are limited to 50 characters), and still a number for games
+    that tonumber() their keys. 52 bits, so Luau numbers hold it exactly."""
+    return str(int(hex_id[:13], 16) + 10 ** 15)
 
 
 def _src(name: str) -> str:
@@ -50,7 +58,8 @@ def build_plugin(port: int = COMPANION_PORT) -> str:
     plugin_src = _src("plugin.luau").replace("{{PORT}}", str(int(port)))
     children = (_string_value("ServerSource", _src("server.luau"), "RBX1")
                 + _string_value("ClientSource", _src("client.luau"), "RBX2")
-                + _string_value("VoiceButtonSource", _src("voice_button.luau"), "RBX3"))
+                + _string_value("VoiceButtonSource", _src("voice_button.luau"), "RBX3")
+                + _string_value("DataStoreSource", _src("datastore.luau"), "RBX4"))
     return ('<roblox version="4">' + _script_item("Script", "RSPSCompanionPlugin", plugin_src, "RBX0", children)
             + "</roblox>\n")
 
@@ -111,6 +120,11 @@ class CompanionAPI:
         self.port = port
         self.server = None
         self.plugin_seen = False
+        # stopping with player data: the plugin removes everyone so the game's own leave-saves
+        # run, and says so (shutdown_ack); last_save is when the game last wrote player data
+        self.shutdown = False
+        self.shutdown_ack = 0.0
+        self.last_save = 0.0
 
     async def start(self):
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
@@ -127,8 +141,9 @@ class CompanionAPI:
             length = 0
             for line in lines[1:]:
                 if line.lower().startswith("content-length:"):
-                    length = min(int(line.split(":", 1)[1]), 8192)
-            body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
+                    # player data values can be up to 4 MB (Roblox's limit); this is 127.0.0.1 only
+                    length = min(int(line.split(":", 1)[1]), 6 * 1024 * 1024)
+            body = await asyncio.wait_for(reader.readexactly(length), 15) if length else b""
             code, obj = self._route(method, target, body)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, IndexError):
             code, obj = 400, {"error": "bad request"}
@@ -140,18 +155,52 @@ class CompanionAPI:
         finally:
             writer.close()
 
+    def _save_ids(self, token):
+        """The number a player's saves are filed under in DataStore keys: from their player id
+        ("save"), or for players whose launcher has none, from this visit ("guest")."""
+        if not token:
+            return {"save": None, "guest": None}
+        pid = self.tunnel.player_id(token)
+        return {"save": save_number(pid) if pid else None, "guest": save_number(str(token))}
+
     def _route(self, method, target, body):
         url = urlparse(target)
         if url.path == "/rsps/hello":
             return 200, {"rsps": 1, "studio_port": self.studio_port, "companion": self.companion,
                          "debug": self.debug, "voice": bool(getattr(self.tunnel, "voice", False)),
                          # studs at which voice is silent, so the game can hide icons beyond it
-                         "voice_range": float(getattr(self.tunnel, "voice_range", 0) or 0)}
+                         "voice_range": float(getattr(self.tunnel, "voice_range", 0) or 0),
+                         "saves": getattr(self.tunnel, "saves", None) is not None}
         if url.path == "/rsps/claim":
             player = parse_qs(url.query).get("player", ["?"])[0][:32]
             name, token = self.tunnel.claim() or (None, None)
             self.log(f"{player} is {name}" if name else f"{player} joined without an RSPS name (use /nick)")
-            return 200, {"name": name, "token": token}
+            # player data: who this is across visits (None until their launcher says, or never
+            # for launchers without player data; then "guest", for this visit only)
+            return 200, {"name": name, "token": token, **self._save_ids(token)}
+        if url.path == "/rsps/player_id":
+            return 200, self._save_ids(parse_qs(url.query).get("token", [""])[0][:64])
+        if url.path == "/rsps/datastore" and method == "POST":
+            saves = getattr(self.tunnel, "saves", None)
+            if saves is None:
+                return 200, {"error": "player data is off on this server"}
+            try:
+                req = json.loads(body or b"{}")
+            except ValueError:
+                req = None
+            if not isinstance(req, dict):
+                return 400, {"error": "bad request"}
+            result = saves.handle(req)
+            if self.debug:     # --studio-output: show the game's DataStore traffic too
+                self.log(f"player data: {req.get('op')} {req.get('store')}/{req.get('key')}"
+                         + (f" -> {result['error']}" if "error" in result else ""))
+            if req.get("op") in ("set", "increment", "remove"):
+                self.last_save = time.time()
+            try:
+                saves.flush()
+            except OSError as e:
+                self.log(f"player data: couldn't save ({e})")
+            return 200, result
         if url.path == "/rsps/positions" and method == "POST":
             try:
                 ev = json.loads(body or b"{}")
@@ -170,7 +219,10 @@ class CompanionAPI:
             q = parse_qs(url.query)
             return 200, {"ok": self.tunnel.name_allowed(q.get("token", [""])[0], q.get("name", [""])[0][:64])}
         if url.path == "/rsps/departed":
-            return 200, {"tokens": self.tunnel.take_departed()}
+            reply = {"tokens": self.tunnel.take_departed()}
+            if self.shutdown:
+                reply["shutdown"] = True    # remove everyone, so the game saves their progress
+            return 200, reply
         if url.path == "/rsps/mute" and method == "POST":
             try:
                 ev = json.loads(body or b"{}")
@@ -193,7 +245,9 @@ class CompanionAPI:
                 ev = json.loads(body or b"{}")
             except ValueError:
                 ev = {}
-            if ev.get("event") == "plugin_ready":
+            if ev.get("event") == "shutdown":
+                self.shutdown_ack = time.time()
+            elif ev.get("event") == "plugin_ready":
                 self.plugin_seen = True
                 self.log("RSPS plugin active in the Studio server"
                          + (" (companion chat/names injected)" if ev.get("companion") else ""))

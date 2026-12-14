@@ -157,6 +157,7 @@ class HostOptions:
     studio_output: bool = False       # mirror Studio server/client Output into the host log
     voice: bool = True                # forward players' voice chat (experimental)
     voice_range: float = 80.0         # studs; voice fades out completely at this distance
+    save_data: bool = True            # keep players' DataStore saves on this PC (needs the companion)
 
 
 async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.Event | None = None):
@@ -190,7 +191,8 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
         if opts.place:
             install = studio.detect(cfg)
             cmd = studio.build_server_cmd(install, cfg, opts.place, opts.studio_port)
-            staged = studio.stage_server_place(opts.place)
+            transform = _player_data_setup(opts, cfg, tunnel, log) if opts.save_data and opts.companion else None
+            staged = studio.stage_server_place(opts.place, transform)
             if staged:
                 log(f"loaded {Path(opts.place).name} as Studio's server place ({len(staged)} location"
                     f"{'s' if len(staged) != 1 else ''})")
@@ -277,6 +279,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
         if opts.place and (opts.companion or opts.studio_output):
             tasks.append(asyncio.create_task(plugin_watchdog()))
         while not stop_event.is_set():
+            _flush_saves(tunnel, log)
             if proc and not proc.alive():
                 log("Studio server closed; shutting down")
                 for line in studio.studio_log_summary(started):
@@ -289,13 +292,92 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
     finally:
         for t in tasks:
             t.cancel()
+        if api_server and tunnel.saves is not None and (proc is None or proc.alive()):
+            await save_before_stop(api_server, tunnel, log)
         if api_server:
             api_server.close()
         tunnel.close()
+        _flush_saves(tunnel, log, force=True)
+        if tunnel.saves is not None:
+            tunnel.saves.close()   # lets the next host of this place have its saves
+            tunnel.saves = None
         if api and reg:
             await asyncio.to_thread(api.unregister, reg["id"], reg["secret"])
         studio.stop(proc)
         log("host stopped")
+
+
+def _player_data_setup(opts: HostOptions, cfg: dict, tunnel: HostTunnel, log):
+    """Player data: open this place's save file and return the place rewrite for staging,
+    or None (player data off) if the save file can't be read."""
+    from . import place as PL
+    from . import playerdata as PD
+    path = C.config_dir() / "playerdata" / PD.place_file_name(opts.place)
+    try:
+        saves = PD.SaveStore(path)
+    except PD.StoreError as e:
+        log(f"player data off: {e}")
+        return None
+    tunnel.saves = saves
+    tunnel.save_id = cfg.get("save_id") or C.load_identity()["save_id"]
+
+    def transform(data: bytes) -> bytes:
+        try:
+            new, n = PL.rewrite_place(data)
+        except PL.PlaceError as e:
+            log(f"player data off: {e}")
+            saves.close()
+            tunnel.saves = None
+            tunnel.save_id = ""
+            return data
+        keys = saves.key_count()
+        if n:
+            log(f"player data: {n} script{'s use' if n != 1 else ' uses'} DataStores; saves are kept on this PC in "
+                f"{path} ({keys} saved key{'s' if keys != 1 else ''} so far)")
+        else:
+            log("player data: this place doesn't use DataStores")
+        return new
+    return transform
+
+
+SAVE_QUIET = 3.0       # stopping: the game is done saving once it's been quiet this long
+SAVE_LIMIT = 20.0      # ... but don't wait longer than this
+SAVE_NO_PLUGIN = 5.0   # ... or this, if the plugin doesn't answer
+
+
+async def save_before_stop(api_server, tunnel: HostTunnel, log):
+    """Before closing Studio: have the plugin remove every player, so the game's own leave-saves
+    run (closing Studio outright would lose progress since its last save), and wait until the
+    saves stop coming in."""
+    players = sum(1 for s in tunnel.sessions.values() if s.authed)
+    if not players or not api_server.plugin_seen:
+        return
+    log(f"saving player data: letting the game save {players} player{'s' if players != 1 else ''} before stopping...")
+    api_server.shutdown = True
+    start = time.time()
+    while True:
+        await asyncio.sleep(0.25)
+        now = time.time()
+        ack = api_server.shutdown_ack
+        if ack and now - max(ack, api_server.last_save) >= SAVE_QUIET:
+            log(f"player data saved ({now - start:.0f}s)")
+            break
+        if not ack and now - start >= SAVE_NO_PLUGIN:
+            log("player data: the Studio plugin didn't answer; stopping without the final saves")
+            break
+        if now - start >= SAVE_LIMIT:
+            log(f"player data: the game was still saving after {SAVE_LIMIT:.0f}s; stopping anyway")
+            break
+    _flush_saves(tunnel, log, force=True)
+
+
+def _flush_saves(tunnel: HostTunnel, log, force=False):
+    if tunnel.saves is None:
+        return
+    try:
+        tunnel.saves.flush(force)
+    except OSError as e:
+        log(f"player data: couldn't save ({e})")
 
 
 def udp_port_in_use(port: int) -> bool:
@@ -409,7 +491,8 @@ async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=
                 log("voice chat needs an RSPS connection; it's off in direct mode")
         else:
             tunnel = ClientTunnel(local_port or cfg["client_local_port"], password,
-                                  player_name or cfg["player_name"], log, voice=voice_control is not None)
+                                  player_name or cfg["player_name"], log, voice=voice_control is not None,
+                                  player_key=cfg.get("player_key", ""))
             if target.admin:
                 api = MasterAPI(master_url or cfg["master_url"])
                 tunnel.admin_ticket = await asyncio.to_thread(api.admin_ticket, target.server_id,

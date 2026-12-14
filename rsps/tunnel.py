@@ -58,6 +58,7 @@ class HostSession:
         self.settings_request = None   # ({"sens"/"vol": wanted}, give up at), from the in-game panel
         self.admin = False         # joined with the master's admin ticket
         self.lan = False           # joined straight from the host's own network (no password)
+        self.player_id = None      # for player data: from the player's launcher (None: old launcher)
 
 
 class HostTunnel(asyncio.DatagramProtocol):
@@ -91,6 +92,10 @@ class HostTunnel(asyncio.DatagramProtocol):
         self.blocked_names: list[str] = []   # from the master's moderation file
         self.banned: list[dict] = []          # the master's IP bans: [{"ip", "reason"}]
         self.name_colors: list[dict] = []     # admins' custom name colors: [{"name", "color"}]
+        # player data: this host's save id (players derive their id for this host from it),
+        # and the store the companion API reads and writes (None: player data off)
+        self.save_id = ""
+        self.saves = None
         self._tasks: list[asyncio.Task] = []
 
     # lifecycle
@@ -128,6 +133,14 @@ class HostTunnel(asyncio.DatagramProtocol):
             return None
         waiting[0].name_claimed = True
         return waiting[0].name or None, waiting[0].session.hex()
+
+    def player_id(self, token: str) -> str | None:
+        """The player data id of the player with this session token, if their launcher sent one."""
+        try:
+            s = self.sessions.get(bytes.fromhex(str(token)))
+        except ValueError:
+            s = None
+        return s.player_id if s and s.authed else None
 
     def name_allowed(self, token: str, name: str) -> bool:
         """May the player with this session token use `name` (e.g. with /nick)?"""
@@ -263,8 +276,12 @@ class HostTunnel(asyncio.DatagramProtocol):
         elif ftype == P.T_KEEPALIVE:
             s.reply_addr = addr
             self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
-            if payload and self.voice and s.voice:
-                report = P.jpayload(payload)
+            report = P.jpayload(payload) if payload else {}
+            if self.save_id:
+                pid = P.clean_player_id(report.get("pid"))
+                if pid and pid != s.player_id:
+                    s.player_id = pid
+            if report and self.voice and s.voice:
                 state = report.get("muted")
                 if isinstance(state, bool):
                     s.voice_muted = state
@@ -467,8 +484,10 @@ class HostTunnel(asyncio.DatagramProtocol):
         self._send_accept(s)
 
     def _send_accept(self, s):
-        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, {"motd": self.motd, "voice": self.voice}),
-                              s.reply_addr)
+        accept = {"motd": self.motd, "voice": self.voice}
+        if self.save_id:
+            accept["save_id"] = self.save_id   # player data on: the player answers with their id
+        self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, accept), s.reply_addr)
 
 
 # --------------------------------------------------------------------------- client
@@ -478,8 +497,11 @@ class TunnelError(Exception):
 
 
 class ClientTunnel:
-    def __init__(self, local_port=P.CLIENT_LOCAL_PORT, password="", name="", log=print, voice=False):
+    def __init__(self, local_port=P.CLIENT_LOCAL_PORT, password="", name="", log=print, voice=False,
+                 player_key=""):
         self.local_port = local_port
+        self.player_key = player_key or ""   # for player data; never sent, only ids made from it
+        self.player_id = None                # this player's id on the host, once it asks for one
         self.voice = voice              # ask the host to forward voice chat to us
         self.host_voice = False         # host has voice chat on (from its accept)
         self.on_voice = None            # callable(bytes) for voice packets from the host
@@ -619,18 +641,21 @@ class ClientTunnel:
         self.remote_addr, self.mode, self.connected = addr, mode, True
         self.last_rx = time.time()
         self.log(f"connected via {mode} ({addr[0]}:{addr[1]}); Studio should connect to 127.0.0.1:{self.local_port}")
+        if self.player_id:
+            self._send_keepalive()   # tell the host who we are for player data right away
         self._tasks.append(asyncio.create_task(self._keepalive_loop()))
 
     def _send_keepalive(self):
-        # while in voice chat, keepalives carry the mic state so the host can show it in game
+        # carries our player data id when the host keeps player data (repeated: UDP can drop it),
+        # and while in voice chat the mic state, so the host can show it in game
+        report = {"pid": self.player_id} if self.player_id else {}
         ctl = self.voice_control
         if ctl is not None:
             self._reported_mute, self._reported_mic = bool(ctl.muted), self._mic_level()
             self._reported_settings = ctl.settings()
-            self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session,
-                                        {"muted": self._reported_mute, "mic": self._reported_mic,
-                                         **self._reported_settings}),
-                               self.remote_addr)
+            report.update({"muted": self._reported_mute, "mic": self._reported_mic, **self._reported_settings})
+        if report:
+            self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session, report), self.remote_addr)
         else:
             self.remote.sendto(P.frame(P.T_KEEPALIVE, self.session), self.remote_addr)
 
@@ -674,11 +699,14 @@ class ClientTunnel:
         ftype, _, payload = f
         if ftype == P.T_ACCEPT:
             if self._accept_fut and not self._accept_fut.done():
-                acc = P.jpayload(payload)
-                self.host_voice = bool(acc.get("voice"))
-                motd = acc.get("motd")
+                accept = P.jpayload(payload)
+                self.host_voice = bool(accept.get("voice"))
+                motd = accept.get("motd")
                 if motd:
                     self.log(f"host says: {motd}")
+                save_id = accept.get("save_id")
+                if self.player_key and isinstance(save_id, str) and save_id:
+                    self.player_id = P.player_id(self.player_key, save_id[:64])
                 self._accept_fut.set_result(addr)
             return
         if ftype == P.T_REJECT:

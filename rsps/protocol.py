@@ -179,6 +179,18 @@ def clean_color(value) -> str:
     return ""
 
 
+def player_id(player_key: str, save_id: str) -> str:
+    """A player's id on one host, for player data: derived from the player's secret key
+    and that host's save id, so a host can't use it to pose as the player elsewhere."""
+    return hmac.new(str(player_key).encode(), b"rsps-player|" + str(save_id).encode(),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def clean_player_id(value) -> str | None:
+    v = str(value or "")
+    return v if len(v) == 32 and all(c in "0123456789abcdef" for c in v) else None
+
+
 def is_home_lan(ip) -> bool:
     """A private-network address (192.168.x, 10.x, 172.16-31.x, fe80::). Not loopback, and not
     CGNAT (100.64.0.0/10), which is shared with strangers on the same ISP."""

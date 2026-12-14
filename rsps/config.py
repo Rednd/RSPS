@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -85,6 +86,62 @@ def _migrate_legacy():
         new.write_text(old.read_text("utf-8"), "utf-8")
 
 
+# Player data identity: kept apart from config.json in identity.json, so resetting or
+# deleting your settings doesn't lose your saves. load() adds these to the config dict;
+# save() never writes them.
+#   player_key: this install's secret. Hosts never see it; each host gets an id derived
+#     from it, so your saves follow you but can't be claimed by someone using your name.
+#   save_id: when hosting, part of how players' ids for this host are derived.
+IDENTITY_KEYS = ("player_key", "save_id")
+IDENTITY_NOTE = ("Keep this file. It's how RSPS hosts recognise you, so you get your saved game progress "
+                 "back, and (when you host) how your players get theirs. Deleting it means starting fresh "
+                 "on every host. Back it up, and never share it: anyone with player_key can load your saves.")
+
+
+def identity_path() -> Path:
+    return config_dir() / "identity.json"
+
+
+def _write_identity(ident: dict):
+    path = identity_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"_note": IDENTITY_NOTE, **{k: ident[k] for k in IDENTITY_KEYS}}, indent=2),
+                   "utf-8")
+    tmp.replace(path)
+
+
+def load_identity(legacy: dict | None = None) -> dict:
+    """player_key and save_id from identity.json, made (or moved over from an older
+    config.json, `legacy`) the first time. A damaged identity.json is never overwritten:
+    this session gets a temporary identity instead, so the file can still be repaired."""
+    path = identity_path()
+    ident = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+            ident = {k: data[k] for k in IDENTITY_KEYS if isinstance(data.get(k), str) and data[k]}
+        except (OSError, ValueError) as e:
+            old = {k: v for k, v in (legacy or {}).items() if isinstance(v, str) and v}
+            print(f"warning: can't read {path} ({e}); "
+                  + ("using the copy still in config.json this session. " if len(old) == len(IDENTITY_KEYS) else
+                     "using a temporary identity this session, so saved game progress won't load. ")
+                  + "Fix or restore that file to get it back for good.", file=sys.stderr)
+            return {k: old.get(k) or secrets.token_hex(16) for k in IDENTITY_KEYS}
+    missing = [k for k in IDENTITY_KEYS if k not in ident]
+    if missing:
+        for k in missing:
+            old = (legacy or {}).get(k)
+            ident[k] = old if isinstance(old, str) and old else secrets.token_hex(16)
+        try:
+            _write_identity(ident)
+        except OSError as e:
+            print(f"warning: can't save {path}: {e}", file=sys.stderr)
+    return ident
+
+
 def load() -> dict:
     cfg = copy.deepcopy(DEFAULTS)
     try:
@@ -92,16 +149,33 @@ def load() -> dict:
     except OSError:
         pass
     path = config_path()
+    legacy = {}
     if path.exists():
         try:
             data = json.loads(path.read_text("utf-8"))
             if isinstance(data, dict):
                 cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
+                legacy = {k: data.get(k) for k in IDENTITY_KEYS if k in data}
         except (OSError, ValueError) as e:
             print(f"warning: ignoring unreadable config {path}: {e}", file=sys.stderr)
     if not cfg["player_name"]:
         cfg["player_name"] = DEFAULTS["player_name"]
+    cfg.update(load_identity(legacy))
+    if legacy and _identity_holds(legacy):
+        try:
+            save(cfg)       # moved to identity.json: take them out of config.json
+        except OSError:
+            pass
     return cfg
+
+
+def _identity_holds(legacy: dict) -> bool:
+    """Does identity.json (as written on disk) hold these values, or its own for each key?"""
+    try:
+        data = json.loads(identity_path().read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k] for k in legacy)
 
 
 def save(cfg: dict) -> Path:
