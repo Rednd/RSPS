@@ -310,6 +310,12 @@ local function isBlocked(p: Player): boolean
 	return type(list) == "string" and list:find("," .. p.UserId .. ",", 1, true) ~= nil
 end
 
+-- the name RSPS gave them (RSPSName, also changed by /nick), else Roblox's
+local function nameOf(p: Player): string
+	local name = p:GetAttribute("RSPSName")
+	return if type(name) == "string" and name ~= "" then name else p.DisplayName
+end
+
 local function notify(text: string)
 	pcall(function()
 		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Voice chat", Text = text, Duration = 4 })
@@ -354,8 +360,8 @@ local function headIcon(p: Player): BillboardGui
 		local mute = not isBlocked(p)
 		blockVoice:FireServer(p, mute)
 		notify(if mute
-			then ("Muted %s for you. Click their icon again to unmute."):format(p.DisplayName)
-			else ("Unmuted %s."):format(p.DisplayName))
+			then ("Muted %s for you. Click their icon again to unmute."):format(nameOf(p))
+			else ("Unmuted %s."):format(nameOf(p)))
 	end)
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(1, 0)
