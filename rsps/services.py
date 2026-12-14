@@ -295,6 +295,9 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
             api_server.close()
         tunnel.close()
         _flush_saves(tunnel, log, force=True)
+        if tunnel.saves is not None:
+            tunnel.saves.close()   # lets the next host of this place have its saves
+            tunnel.saves = None
         if api and reg:
             await asyncio.to_thread(api.unregister, reg["id"], reg["secret"])
         studio.stop(proc)
@@ -320,6 +323,7 @@ def _player_data_setup(opts: HostOptions, cfg: dict, tunnel: HostTunnel, log):
             new, n = PL.rewrite_place(data)
         except PL.PlaceError as e:
             log(f"player data off: {e}")
+            saves.close()
             tunnel.saves = None
             tunnel.save_id = ""
             return data

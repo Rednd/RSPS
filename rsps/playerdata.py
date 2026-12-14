@@ -8,6 +8,10 @@ One JSON file per place, in the RSPS config folder under playerdata/. Saved a mo
 after each change and when hosting stops, by writing a new file and swapping it in,
 so a crash can't leave half a save.
 
+While a place is hosted its save file is locked (an OS lock on <file>.lock, released
+when hosting stops or the process dies, even in a crash), so two hosts on one PC can't
+both keep the same place's saves and overwrite each other's changes.
+
 Layout: {"stores": {"<kind>|<name>|<scope>": {"<key>": {"v": value, "ver": n,
 "c": created_ms, "u": updated_ms, "uids": [...], "meta": {...}}}}}
 where kind is "s" (DataStore) or "o" (OrderedDataStore).
@@ -16,7 +20,9 @@ where kind is "s" (DataStore) or "o" (OrderedDataStore).
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -36,19 +42,62 @@ def place_file_name(place: str) -> str:
     return re.sub(r"[^\w.-]+", "_", stem)[:80] + ".json"
 
 
+class SaveLocked(StoreError):
+    pass
+
+
+def _lock(path: Path):
+    """Hold an OS lock on `path` (made if missing) -> open file, or raise SaveLocked."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise SaveLocked("this place is already being hosted by another RSPS on this PC, which keeps its "
+                         "saves; stop that one first") from None
+    return f
+
+
 class SaveStore:
     def __init__(self, path: Path | None):
         self.path = path
         self.stores: dict[str, dict[str, dict]] = {}
         self.dirty_since = 0.0
-        if path and path.exists():
+        self._lock = None
+        if path is None:
+            return
+        # locked before reading, so a host that starts as another finishes reads its last saves
+        self._lock = _lock(path.with_name(path.name + ".lock"))
+        if path.exists():
             try:
                 data = json.loads(path.read_text("utf-8"))
                 if isinstance(data, dict) and isinstance(data.get("stores"), dict):
                     self.stores = {k: v for k, v in data["stores"].items() if isinstance(v, dict)}
             except (OSError, ValueError) as e:
                 # keep the unreadable file for the host to look at; start empty
+                self.close()
                 raise StoreError(f"can't read player data {path}: {e}") from None
+
+    def close(self):
+        """Release the lock (after the last flush). The store can't be written after this."""
+        if self._lock:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    self._lock.seek(0)
+                    msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            self._lock.close()     # closing also drops a flock
+            self._lock = None
+        self.path = None
 
     # ------------------------------------------------------------------ persistence
     def flush(self, force=False):

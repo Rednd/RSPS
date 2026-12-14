@@ -163,6 +163,7 @@ class Store(unittest.TestCase):
         self.s = PD.SaveStore(self.path)
 
     def tearDown(self):
+        self.s.close()
         self.tmp.cleanup()
 
     def call(self, **req):
@@ -223,11 +224,50 @@ class Store(unittest.TestCase):
         self.s.flush()                                   # too soon: waits for SAVE_DELAY
         self.assertFalse(self.path.exists())
         self.s.flush(force=True)
-        self.assertEqual(PD.SaveStore(self.path).handle({"op": "get", "store": "Saves", "key": "k"})["value"], [1, 2])
+        self.s.close()
+        again = PD.SaveStore(self.path)
+        self.assertEqual(again.handle({"op": "get", "store": "Saves", "key": "k"})["value"], [1, 2])
+        again.close()
         self.assertFalse(self.path.with_name("Game.json.tmp").exists())
         self.path.write_text("{broken")
         with self.assertRaises(PD.StoreError):
             PD.SaveStore(self.path)
+        PD.SaveStore(self.path.with_name("Other.json")).close()   # a broken file doesn't leave its lock held
+
+    def test_one_host_per_place(self):
+        # a second host of the same place on this PC gets no saves while the first has them
+        with self.assertRaises(PD.SaveLocked):
+            PD.SaveStore(self.path)
+        other = PD.SaveStore(self.path.with_name("Other.json"))   # another place is fine
+        other.close()
+        self.call(op="set", key="k", value=1)
+        self.s.flush(force=True)
+        self.s.close()                                   # the first host stops: now it's free
+        second = PD.SaveStore(self.path)
+        self.assertEqual(second.handle({"op": "get", "store": "Saves", "key": "k"})["value"], 1)
+        second.close()
+        self.s = PD.SaveStore(self.path)                 # for tearDown
+
+    def test_lock_released_when_a_host_dies(self):
+        # a host killed outright (crash, power cut) doesn't leave the place locked
+        import subprocess
+        self.s.close()
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+                "from rsps import playerdata as PD; s = PD.SaveStore(Path(sys.argv[2])); print('locked', flush=True); "
+                "time.sleep(60)")
+        child = subprocess.Popen([sys.executable, "-c", code, str(Path(__file__).resolve().parent.parent),
+                                  str(self.path)], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "locked")
+            with self.assertRaises(PD.SaveLocked):
+                PD.SaveStore(self.path)
+            child.kill()
+            child.wait(10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.stdout.close()
+        self.s = PD.SaveStore(self.path)                 # free again
 
     def test_file_names(self):
         self.assertEqual(PD.place_file_name("/x/Twisted Murderer.rbxl"), "Twisted_Murderer.json")
@@ -316,6 +356,8 @@ class Routes(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.api.close()
+        if self.tunnel.saves:
+            self.tunnel.saves.close()
         self.tmp.cleanup()
 
     async def req(self, method, path, body=None):
@@ -376,6 +418,8 @@ class SaveBeforeStop(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.services.SAVE_QUIET, self.services.SAVE_LIMIT, self.services.SAVE_NO_PLUGIN = self.old
+        if self.tunnel.saves:
+            self.tunnel.saves.close()
         self.tmp.cleanup()
 
     async def run_stop(self, plugin):
