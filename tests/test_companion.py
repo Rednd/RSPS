@@ -93,6 +93,9 @@ class API(unittest.IsolatedAsyncioTestCase):
         # positions are posted 4 times a second; the answer carries mic states and levels
         self.assertEqual(await self.req("POST", "/rsps/positions", {"p": {}}),
                          (200, {"ok": True, "voice": {}, "mic": {}, "settings": {}}))
+        # with them, who's in the game (voice reaches only those players)
+        await self.req("POST", "/rsps/positions", {"p": {}, "present": ["ab" * 8]})
+        self.assertEqual(self.tunnel.present, {"ab" * 8})
         # the voice panel: Alice isn't in voice chat, so nothing changes
         self.assertEqual(await self.req("POST", "/rsps/voice_settings", {"token": (b"a" * 8).hex(), "sens": 3}),
                          (200, {"settings": None}))

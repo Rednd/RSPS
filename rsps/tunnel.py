@@ -84,6 +84,10 @@ class HostTunnel(asyncio.DatagramProtocol):
         self.voice_near = voice_near
         self.voice_range = voice_range
         self.positions: dict[str, tuple] = {}
+        # tokens of players in the game, from the Studio plugin, and when it last said;
+        # voice only reaches players who are in it (not ones kicked to a "Disconnected" screen)
+        self.present: set[str] = set()
+        self.present_at = 0.0
         self._next_voice_id = 1
         self.transport = None
         self.master_ep = None
@@ -314,6 +318,17 @@ class HostTunnel(asyncio.DatagramProtocol):
             except (TypeError, ValueError, IndexError, KeyError):
                 continue
 
+    def update_present(self, tokens):
+        self.present = {str(t) for t in tokens}
+        self.present_at = time.time()
+
+    def in_game(self, s: HostSession) -> bool:
+        """Is this player in the game? Without the plugin reporting, assume so (voice
+        then works as before, everyone in voice chat hearing everyone)."""
+        if time.time() - self.present_at > 3:
+            return True
+        return s.session.hex() in self.present
+
     def voice_states(self) -> dict[str, bool]:
         """Muted state of each named player in voice chat, by token (session hex).
         While a mute request is on its way, report the state it asks for."""
@@ -414,10 +429,12 @@ class HostTunnel(asyncio.DatagramProtocol):
 
     def _route_voice(self, src: HostSession, payload: bytes):
         from . import voice as V
-        if len(payload) > 1024:
+        if len(payload) > 1024 or not self.in_game(src):
             return
         for dst in self.sessions.values():
             if dst is src or not dst.authed or not dst.voice or not dst.reply_addr:
+                continue
+            if not self.in_game(dst):
                 continue
             if src.session in dst.voice_blocked:
                 continue

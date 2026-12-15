@@ -420,9 +420,13 @@ if hello.voice == true then
 		while true do
 			task.wait(0.25)
 			local positions = {}
+			local present = {} -- everyone in the game: voice reaches only them
 			local any = false
 			for _, p in Players:GetPlayers() do
 				local token = p:GetAttribute("RSPSToken")
+				if type(token) == "string" then
+					table.insert(present, token)
+				end
 				local character = p.Character
 				local root = character and character:FindFirstChild("HumanoidRootPart")
 				if token and root and root:IsA("BasePart") then
@@ -432,7 +436,7 @@ if hello.voice == true then
 					any = true
 				end
 			end
-			local data = request("POST", "/positions", { p = if any then positions else {} })
+			local data = request("POST", "/positions", { p = if any then positions else {}, present = present })
 			-- each voice player's mic state ("live"/"muted") and how loud they're being heard
 			-- (RSPSMic, 0-100), for their on-screen mic button
 			if type(data) == "table" and type(data.voice) == "table" then

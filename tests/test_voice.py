@@ -212,6 +212,26 @@ class Forwarding(unittest.IsolatedAsyncioTestCase):
         self.host.voice = False
         self.assertIsNone(self.host.block_voice(b, a, True))
 
+    async def test_only_players_in_the_game(self):
+        alice = await self.client("Alice", BASE + 13)
+        bob = await self.client("Bob", BASE + 14)
+        pkt = V.encode_frame(1, array.array("h", [1000] * V.FRAME), [0, 0])
+        a, b = alice.session.hex(), bob.session.hex()
+        # the plugin says both are in the game
+        self.host.update_present([a, b])
+        alice.send_voice(pkt)
+        self.assertIsNotNone(await self.expect(bob))
+        # Bob was kicked (his Studio window still open): he neither hears nor is heard
+        self.host.update_present([a])
+        alice.send_voice(pkt)
+        self.assertIsNone(await self.expect(bob, 0.3))
+        bob.send_voice(pkt)
+        self.assertIsNone(await self.expect(alice, 0.3))
+        # no word from the plugin for a while (it isn't running): voice works as before
+        self.host.present_at -= 10
+        alice.send_voice(pkt)
+        self.assertIsNotNone(await self.expect(bob))
+
     async def test_host_voice_off(self):
         self.host.voice = False
         alice = await self.client("Alice", BASE + 5)

@@ -208,6 +208,9 @@ class CompanionAPI:
                 ev = {}
             if isinstance(ev.get("p"), dict):
                 self.tunnel.update_positions(ev["p"])
+            # everyone in the game (with or without a character): voice reaches only them
+            if isinstance(ev.get("present"), list) and hasattr(self.tunnel, "update_present"):
+                self.tunnel.update_present(str(t)[:64] for t in ev["present"][:200])
             # polled 4 times a second: each voice player's mic state and level, for their mic button
             return 200, {"ok": True, "voice": self.tunnel.voice_states(), "mic": self.tunnel.mic_levels(),
                          "settings": self.tunnel.voice_settings()}
