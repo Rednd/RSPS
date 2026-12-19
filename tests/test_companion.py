@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import socket
 import json
 import os
 import sys
@@ -30,7 +31,8 @@ class Build(unittest.TestCase):
         items = doc.getElementsByTagName("Item")
         self.assertEqual([i.getAttribute("class") for i in items], ["Script", "StringValue", "StringValue", "StringValue"])
         src = doc.getElementsByTagName("ProtectedString")[0].firstChild.data
-        self.assertIn("http://127.0.0.1:12345/rsps", src)
+        self.assertIn("http://localhost:12345/rsps", src)   # Studio 0.751+ refuses 127.0.0.1
+        self.assertNotIn("127.0.0.1", src.split("local BASE")[1].split("\n")[0])
         values = {v.parentNode.getElementsByTagName("string")[0].firstChild.data: v.firstChild.data
                   for v in doc.getElementsByTagName("string") if v.getAttribute("name") == "Value"}
         self.assertIn("RSPSCompanion", values["ServerSource"])
@@ -66,14 +68,23 @@ class API(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.api.close()
 
-    async def req(self, method, path, body=None):
-        r, w = await asyncio.open_connection("127.0.0.1", PORT)
+    async def req(self, method, path, body=None, host="127.0.0.1"):
+        r, w = await asyncio.open_connection(host, PORT)
         data = json.dumps(body).encode() if body is not None else b""
         w.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
         raw = await r.read()
         w.close()
         head, _, payload = raw.partition(b"\r\n\r\n")
         return int(head.split()[1]), json.loads(payload)
+
+    async def test_localhost(self):
+        # the plugin asks for "localhost", which may mean 127.0.0.1 or ::1
+        self.assertEqual((await self.req("GET", "/rsps/hello", host="localhost"))[0], 200)
+        try:
+            socket.create_connection(("::1", PORT), timeout=2).close()
+        except OSError:
+            self.skipTest("no IPv6 loopback on this machine")
+        self.assertEqual((await self.req("GET", "/rsps/hello", host="::1"))[0], 200)
 
     async def test_routes(self):
         self.assertEqual(await self.req("GET", "/rsps/hello"),

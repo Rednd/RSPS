@@ -8,7 +8,7 @@ players Player1, Player2, ... The companion fixes both:
 * rsps/companion/plugin.luau  - Studio plugin: on RSPS-hosted servers only, injects the
   two scripts at runtime and fetches each player's RSPS display name from the host
 
-The host serves a tiny HTTP API on 127.0.0.1:<companion_port> that the plugin uses
+The host serves a tiny HTTP API on localhost:<companion_port> that the plugin uses
 to recognise an RSPS-hosted server, claim player names and mirror chat to the log.
 """
 
@@ -106,7 +106,8 @@ def uninstall() -> list[Path]:
 # --------------------------------------------------------------------------- host API
 
 class CompanionAPI:
-    """Minimal HTTP/1.0 server on 127.0.0.1 for the Studio plugin."""
+    """Minimal HTTP/1.0 server on localhost (127.0.0.1, and ::1 where there's IPv6) for the
+    Studio plugin, which asks for localhost: Studio refuses requests to 127.0.0.1 itself."""
 
     def __init__(self, tunnel, studio_port: int, companion: bool, log, port: int = COMPANION_PORT,
                  debug: bool = False):
@@ -125,7 +126,11 @@ class CompanionAPI:
         self.last_save = 0.0
 
     async def start(self):
-        self.server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
+        # localhost can resolve to ::1 first (Windows does), so answer there too when we can
+        try:
+            self.server = await asyncio.start_server(self._handle, ["127.0.0.1", "::1"], self.port)
+        except OSError:
+            self.server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
 
     def close(self):
         if self.server:
@@ -139,7 +144,7 @@ class CompanionAPI:
             length = 0
             for line in lines[1:]:
                 if line.lower().startswith("content-length:"):
-                    # player data values can be up to 4 MB (Roblox's limit); this is 127.0.0.1 only
+                    # player data values can be up to 4 MB (Roblox's limit); this is localhost only
                     length = min(int(line.split(":", 1)[1]), 6 * 1024 * 1024)
             body = await asyncio.wait_for(reader.readexactly(length), 15) if length else b""
             code, obj = self._route(method, target, body)
