@@ -2,7 +2,7 @@
 -- chat/name scripts and applies the players' RSPS display names.
 --
 -- In any other Studio session (editing, your own play tests) the RSPS host doesn't
--- answer on 127.0.0.1:{{PORT}}, and the plugin does nothing.
+-- answer on localhost:{{PORT}}, and the plugin does nothing.
 
 local RunService = game:GetService("RunService")
 if not (RunService:IsRunning() and RunService:IsServer()) then
@@ -15,7 +15,10 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local StarterPlayer = game:GetService("StarterPlayer")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local BASE = "http://127.0.0.1:{{PORT}}/rsps"
+-- "localhost", not 127.0.0.1: since Studio 0.751, HttpService refuses requests to
+-- private/reserved IP addresses ("Request to private/reserved IP addresses is not
+-- allowed"), but still allows the name localhost.
+local BASE = "http://localhost:{{PORT}}/rsps"
 
 local function request(method: string, path: string, body: any?)
 	local ok, res = pcall(function()
