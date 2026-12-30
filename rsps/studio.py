@@ -278,6 +278,63 @@ def studio_log_dirs() -> list[Path]:
     return [d / "logs" for d in roblox_data_dirs()]
 
 
+# Roblox's own in-game menu (the topbar: menu button, chat and player list buttons) can
+# fail to start in a Studio client, when its startup reads game.CreatorType before the
+# server has sent it ("Invalid value for enum CreatorType"). Nothing in the game can
+# restart it; restarting the Studio window does.
+TOPBAR_FAILED = "Failure to Start CoreScript module TopBar"
+
+
+class ClientLogWatch:
+    """Watches the log of the Studio client started at `since` that connects to `port`
+    (found by the -port in the command line Studio writes at its top), for TOPBAR_FAILED.
+    Make it just before or after starting that client: logs that already exist then
+    belong to earlier windows (a restarted one's log looks just as fresh) and are skipped."""
+
+    def __init__(self, port: int, since: float, dirs: list[Path] | None = None):
+        self.port = int(port)
+        self.since = since
+        self.dirs = dirs if dirs is not None else studio_log_dirs()
+        self.path: Path | None = None
+        self.offset = 0
+        self._skipped: set[str] = {f for d in self.dirs for f in glob.glob(str(d / "*Studio*.log"))}
+
+    def _find(self):
+        import re
+        want = re.compile(rf"-task StartClient\b.*-port {self.port}(\s|$)")
+        for d in self.dirs:
+            for f in glob.glob(str(d / "*Studio*.log")):
+                if f in self._skipped:
+                    continue
+                try:
+                    with open(f, encoding="utf-8", errors="replace") as fh:
+                        head = fh.read(16384)
+                except OSError:
+                    continue
+                if want.search(head):
+                    return Path(f)
+                if len(head) >= 16384 or "-task " in head:
+                    self._skipped.add(f)   # another Studio's log: don't read it again
+        return None
+
+    def topbar_failed(self) -> bool:
+        """True once (per watch) when the topbar failed to start in this client."""
+        if self.path is None:
+            self.path = self._find()
+            if self.path is None:
+                return False
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self.offset)
+                chunk = fh.read()
+        except OSError:
+            return False
+        # only whole lines; a half-written one is read again next time
+        end = chunk.rfind(b"\n") + 1
+        self.offset += end
+        return TOPBAR_FAILED.encode() in chunk[:end]
+
+
 def studio_log_summary(since: float) -> list[str]:
     """Interesting lines from Studio logs written after `since` (epoch seconds)."""
     out = []

@@ -60,6 +60,7 @@ class HostSession:
         self.admin = False         # joined with the master's admin ticket
         self.lan = False           # joined straight from the host's own network (no password)
         self.player_id = None      # for player data: from the player's launcher (None: old launcher)
+        self.rejoins = 0           # Studio window restarts the launcher asked for (Rejoin)
 
 
 class HostTunnel(asyncio.DatagramProtocol):
@@ -117,6 +118,8 @@ class HostTunnel(asyncio.DatagramProtocol):
             self._close_session(s, "host shutting down")
         if self.transport:
             self.transport.close()
+
+    companion = False   # the RSPS Studio plugin is on (told to players when they join)
 
     def set_master(self, master_ep, server_id, secret):
         self.master_ep, self.server_id, self.secret = master_ep, server_id, secret
@@ -280,8 +283,16 @@ class HostTunnel(asyncio.DatagramProtocol):
             s.upstream.sendto(payload)
         elif ftype == P.T_KEEPALIVE:
             s.reply_addr = addr
-            self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
             report = P.jpayload(payload) if payload else {}
+            rejoin = report.get("rejoin")
+            if isinstance(rejoin, int) and not isinstance(rejoin, bool) and rejoin > s.rejoins:
+                s.rejoins = rejoin
+                self._restart_studio(s)
+            # acknowledges a rejoin, so the launcher knows it can start the new Studio window
+            if s.rejoins:
+                self.transport.sendto(P.jframe(P.T_KEEPALIVE, sid, {"rejoined": s.rejoins}), addr)
+            else:
+                self.transport.sendto(P.frame(P.T_KEEPALIVE, sid), addr)
             if self.save_id:
                 pid = P.clean_player_id(report.get("pid"))
                 if pid and pid != s.player_id:
@@ -517,8 +528,43 @@ class HostTunnel(asyncio.DatagramProtocol):
         self.log(f"player {s.name or '?'} joined via {s.mode} ({via}){admin}; {self.player_count} connected")
         self._send_accept(s)
 
+    def _restart_studio(self, s: HostSession):
+        """The player is restarting their Studio window (Rejoin): remove their old player
+        from the game (the plugin kicks departed tokens, so the game's leave code runs),
+        let the new one claim their name again, and reach Studio from a fresh socket so
+        the Studio server sees a new connection rather than a stray from the old one."""
+        if s.name_claimed:
+            self.departed.append(s.session.hex())
+            del self.departed[:-100]
+        s.name_claimed = False
+        s.first_data = 0.0
+        old, s.upstream = s.upstream, None
+        if old:
+            old.close()
+        self.log(f"player {s.name or '?'} is rejoining (restarting their Studio window)")
+        asyncio.get_running_loop().create_task(self._reopen_upstream(s))
+
+    async def _reopen_upstream(self, s: HostSession):
+        loop = asyncio.get_running_loop()
+
+        def back(data, _addr, s=s):
+            if s.reply_addr and self.transport:
+                self.transport.sendto(P.frame(P.T_DATA, s.session, data), s.reply_addr)
+        try:
+            up, _ = await loop.create_datagram_endpoint(lambda: _Proto(back),
+                                                        remote_addr=(self.studio_host, self.studio_port))
+        except OSError as e:
+            self.log(f"could not reopen upstream to Studio: {e}")
+            return
+        if self.sessions.get(s.session) is not s or s.upstream is not None:
+            up.close()       # left (or restarted again) meanwhile
+            return
+        s.upstream = up
+
     def _send_accept(self, s):
         accept = {"motd": self.motd, "voice": self.voice}
+        if self.companion:
+            accept["companion"] = True   # the RSPS plugin runs here: players may rejoin automatically
         if self.save_id:
             accept["save_id"] = self.save_id   # player data on: the player answers with their id
         self.transport.sendto(P.jframe(P.T_ACCEPT, s.session, accept), s.reply_addr)
@@ -544,6 +590,9 @@ class ClientTunnel:
         self._reported_mic = 0
         self._reported_settings = None
         self._loop = None
+        self.host_companion = False          # the host runs the RSPS plugin (from its accept)
+        self.rejoins = 0                     # Studio window restarts asked for (Rejoin)
+        self.rejoin_acked = 0                # ... and how many the host has handled
         self.password = password or ""
         self.name = name
         self.log = log
@@ -680,9 +729,12 @@ class ClientTunnel:
         self._tasks.append(asyncio.create_task(self._keepalive_loop()))
 
     def _send_keepalive(self):
-        # carries our player data id when the host keeps player data (repeated: UDP can drop it),
-        # and while in voice chat the mic state, so the host can show it in game
+        # carries our player data id when the host keeps player data, how many times we've
+        # restarted Studio (Rejoin), and while in voice chat the mic state, so the host can
+        # show it in game; repeated, since UDP can drop them
         report = {"pid": self.player_id} if self.player_id else {}
+        if self.rejoins:
+            report["rejoin"] = self.rejoins
         ctl = self.voice_control
         if ctl is not None:
             self._reported_mute, self._reported_mic = bool(ctl.muted), self._mic_level()
@@ -692,6 +744,21 @@ class ClientTunnel:
             self.remote.sendto(P.jframe(P.T_KEEPALIVE, self.session, report), self.remote_addr)
         else:
             self.remote.sendto(P.frame(P.T_KEEPALIVE, self.session), self.remote_addr)
+
+    async def request_rejoin(self, timeout=3.0) -> bool:
+        """Tell the host we're restarting our Studio window, and wait until it has removed
+        our old player and reconnected to Studio for the new one. False if it didn't say so."""
+        if not self.connected:
+            return False
+        self.rejoins += 1
+        end = time.time() + timeout
+        while time.time() < end and self.connected:
+            self._send_keepalive()
+            await asyncio.sleep(0.2)
+            if self.rejoin_acked >= self.rejoins:
+                await asyncio.sleep(0.2)   # its fresh socket to Studio opens right after
+                return True
+        return False
 
     def _mic_level(self) -> int:
         e = self.voice_control.engine if self.voice_control else None
@@ -738,6 +805,7 @@ class ClientTunnel:
                 motd = accept.get("motd")
                 if motd:
                     self.log(f"host says: {motd}")
+                self.host_companion = accept.get("companion") is True
                 save_id = accept.get("save_id")
                 if self.player_key and isinstance(save_id, str) and save_id:
                     self.player_id = P.player_id(self.player_key, save_id[:64])
@@ -758,6 +826,10 @@ class ClientTunnel:
         if not self.connected or addr != self.remote_addr:
             return
         self.last_rx = time.time()
+        if ftype == P.T_KEEPALIVE and payload:
+            acked = P.jpayload(payload).get("rejoined")
+            if isinstance(acked, int) and acked > self.rejoin_acked:
+                self.rejoin_acked = acked
         if ftype == P.T_DATA and self.studio_addr:
             self.rx += len(payload)
             self.local.sendto(payload, self.studio_addr)

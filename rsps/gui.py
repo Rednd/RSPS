@@ -48,6 +48,7 @@ class App:
         self.uiq: queue.Queue = queue.Queue()
         self.host_job = self.host_stop = None
         self.join_job = self.join_stop = None
+        self.join_rejoin = None
         self.servers: dict[str, dict] = {}
 
         root.title("RSPS - Roblox Studio private servers")
@@ -121,6 +122,7 @@ class App:
         joined = self.join_job is not None and not self.join_job.done()
         self.host_btn.configure(text="Stop hosting" if hosting else "Start hosting")
         self.join_btn.configure(text="Leave" if joined else "Join")
+        self.rejoin_btn.configure(state="normal" if joined else "disabled")
 
     def _install_voice(self):
         from . import voice
@@ -161,6 +163,9 @@ class App:
         self.join_pw.pack(side="left", padx=4)
         self.join_btn = ttk.Button(bottom, text="Join", command=self.toggle_join)
         self.join_btn.pack(side="right")
+        # restarts just the Studio window (stays connected): for when Roblox's menu didn't load
+        self.rejoin_btn = ttk.Button(bottom, text="Rejoin", command=self.rejoin, state="disabled")
+        self.rejoin_btn.pack(side="right", padx=(0, 4))
 
         # voice chat (experimental)
         from .voice import VoiceControl
@@ -481,6 +486,10 @@ class App:
             target = JoinTarget.from_master(s)
         self._start_join(target, mode)
 
+    def rejoin(self):
+        if self.join_job and not self.join_job.done() and self.join_rejoin:
+            self.runner.set(self.join_rejoin)
+
     def join_manual(self):
         text = self.manual.get().strip()
         if not text:
@@ -508,8 +517,9 @@ class App:
         if self.cfg["voice_join_muted"]:
             self.voice_mute.set(True)          # every join starts muted
         self.voice_ctl.muted = self.voice_mute.get()
+        self.join_rejoin = self.runner.event()
         self.join_job = self.runner.submit(run_join(target, self.cfg, mode, pw, self.log,
-                                                    stop_event=self.join_stop,
+                                                    stop_event=self.join_stop, rejoin_event=self.join_rejoin,
                                                     voice_control=self.voice_ctl if self.voice_on.get() else None))
         self.join_job.add_done_callback(lambda f: self._job_done(f, "join"))
 

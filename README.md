@@ -311,6 +311,8 @@ If the first fails the handshake and the second completes it (your web server an
 
 `python rsps.py config --reset` restores the defaults. When Studio closes, RSPS also prints the relevant lines from Studio's own log, such as place-loading errors.
 
+**Roblox's menu button (or the chat and player list buttons) didn't load.** It's a Roblox startup glitch in Studio clients: Roblox's own menu sometimes starts before the server has sent it what it needs ("Invalid value for enum CreatorType" in Studio's log), and nothing in the game can restart it. Click **Rejoin** next to *Join*/*Leave* in the launcher: it restarts just your Studio window, while you stay connected and keep your name and voice chat. The game sees you leave and come back, so it saves and loads your progress as usual. On hosts running the RSPS plugin, the launcher notices the glitch in Studio's log and rejoins by itself, at most 3 times in a row.
+
 **Windows:** allow both Studio and Python through Windows Firewall when prompted.
 
 ## Reference
