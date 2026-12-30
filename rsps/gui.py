@@ -48,6 +48,7 @@ class App:
         self.uiq: queue.Queue = queue.Queue()
         self.host_job = self.host_stop = None
         self.join_job = self.join_stop = None
+        self.join_rejoin = None
         self.servers: dict[str, dict] = {}
 
         root.title("RSPS - Roblox Studio private servers")
@@ -117,6 +118,7 @@ class App:
         joined = self.join_job is not None and not self.join_job.done()
         self.host_btn.configure(text="Stop hosting" if hosting else "Start hosting")
         self.join_btn.configure(text="Leave" if joined else "Join")
+        self.rejoin_btn.configure(state="normal" if joined else "disabled")
 
     def _job_done(self, fut, what):
         exc = fut.exception()
@@ -153,6 +155,9 @@ class App:
         self.join_pw.pack(side="left", padx=4)
         self.join_btn = ttk.Button(bottom, text="Join", command=self.toggle_join)
         self.join_btn.pack(side="right")
+        # restarts just the Studio window (stays connected): for when Roblox's menu didn't load
+        self.rejoin_btn = ttk.Button(bottom, text="Rejoin", command=self.rejoin, state="disabled")
+        self.rejoin_btn.pack(side="right", padx=(0, 4))
 
         manual = ttk.Frame(f)
         manual.pack(fill="x", pady=(6, 0))
@@ -456,6 +461,10 @@ class App:
             target = JoinTarget.from_master(s)
         self._start_join(target, mode)
 
+    def rejoin(self):
+        if self.join_job and not self.join_job.done() and self.join_rejoin:
+            self.runner.set(self.join_rejoin)
+
     def join_manual(self):
         text = self.manual.get().strip()
         if not text:
@@ -480,8 +489,9 @@ class App:
             return
         self.log(f"joining {target.name or target.address} (mode {mode})")
         self.join_stop = self.runner.event()
+        self.join_rejoin = self.runner.event()
         self.join_job = self.runner.submit(run_join(target, self.cfg, mode, pw, self.log,
-                                                    stop_event=self.join_stop))
+                                                    stop_event=self.join_stop, rejoin_event=self.join_rejoin))
         self.join_job.add_done_callback(lambda f: self._job_done(f, "join"))
 
     # ------------------------------------------------------------------ host tab

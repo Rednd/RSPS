@@ -172,6 +172,7 @@ async def run_host(opts: HostOptions, cfg: dict, log=print, stop_event: asyncio.
     try:
         cport = cfg["companion_port"]
         if opts.companion:
+            tunnel.companion = True
             installed = companion.install(cport)
             for path, changed in installed:
                 if changed:
@@ -472,8 +473,14 @@ def plan_modes(target: JoinTarget, requested: str) -> list[str]:
 async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=print,
                    launch_studio=True, master_url: str | None = None,
                    stop_event: asyncio.Event | None = None, local_port: int | None = None,
-                   player_name: str | None = None):
+                   player_name: str | None = None, rejoin_event: asyncio.Event | None = None,
+                   auto_rejoin: bool = True):
+    """Join a server and run its Studio client until it closes or `stop_event` is set.
+    Setting `rejoin_event` restarts just the Studio window (Rejoin), keeping the RSPS
+    connection, name and voice chat. With `auto_rejoin`, that also happens by itself
+    when Roblox's in-game menu fails to load, on hosts running the RSPS plugin."""
     stop_event = stop_event or asyncio.Event()
+    rejoin_event = rejoin_event or asyncio.Event()
     modes = plan_modes(target, mode)
     proc = None
     tunnel = None
@@ -524,11 +531,44 @@ async def run_join(target: JoinTarget, cfg: dict, mode="auto", password="", log=
             logf.parent.mkdir(parents=True, exist_ok=True)
             started = time.time()
             proc = studio.StudioProcess(cmd, logf, "StartClient", port)
+            watch = studio.ClientLogWatch(port, started)
         else:
             log(f"not launching Studio; point a Studio client at {server}:{port}")
 
+        async def rejoin(why: str):
+            nonlocal proc, started, watch
+            log(f"rejoining: {why}; restarting the Studio window (you stay connected)")
+            if tunnel and not await tunnel.request_rejoin():
+                log("rejoin: the host didn't answer (it may run an older RSPS); restarting Studio anyway")
+            await asyncio.to_thread(studio.stop, proc)
+            started = time.time()
+            proc = studio.StudioProcess(cmd, logf, "StartClient", port)
+            watch = studio.ClientLogWatch(port, started)
+
+        auto_in_a_row = 0
         next_stats = time.time() + 30
         while not stop_event.is_set():
+            if rejoin_event.is_set():
+                rejoin_event.clear()
+                if proc:
+                    auto_in_a_row = 0
+                    await rejoin("asked to")
+                else:
+                    log("rejoin: RSPS didn't start this Studio client, so it can't restart it")
+                continue
+            if proc and time.time() - started < 120 and watch.topbar_failed():
+                if not (auto_rejoin and tunnel and tunnel.host_companion):
+                    log("Roblox's in-game menu didn't load this time (a Roblox startup glitch); "
+                        "use Rejoin to restart the Studio window")
+                elif auto_in_a_row >= 3:
+                    log("Roblox's in-game menu didn't load again; not rejoining automatically any more "
+                        "this session (use Rejoin to try again)")
+                else:
+                    auto_in_a_row += 1
+                    await rejoin("Roblox's in-game menu didn't load (a Roblox startup glitch)")
+                    continue
+            elif proc and time.time() - started >= 120:
+                auto_in_a_row = 0
             if proc and not proc.alive():
                 log("Studio client closed")
                 for line in studio.studio_log_summary(started):
